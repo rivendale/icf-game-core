@@ -27,8 +27,73 @@ function sha256(text) {
   return crypto.createHash("sha256").update(text, "utf8").digest("hex");
 }
 
-const NO_THREE_FORBIDDEN_RE =
-  /(?:\bfrom\s*|\bimport\s*\(?\s*|\brequire\s*\(\s*)(?:["'](?:three(?:\/[^"']*)?|\.\/toon(?:\.(?:js|ts))?)["']|`(?:three(?:\/[^`$]*)?|\.\/toon(?:\.(?:js|ts))?)`)/;
+function stripCommentsPreservingLiterals(code) {
+  let out = "";
+  let i = 0;
+  while (i < code.length) {
+    const ch = code[i];
+    const next = code[i + 1];
+    if (ch === "'" || ch === '"' || ch === "`") {
+      const q = ch;
+      out += q;
+      i += 1;
+      while (i < code.length) {
+        const c = code[i];
+        out += c;
+        i += 1;
+        if (c === "\\") {
+          if (i < code.length) {
+            out += code[i];
+            i += 1;
+          }
+          continue;
+        }
+        if (c === q) break;
+      }
+      continue;
+    }
+    if (ch === "/" && next === "/") {
+      out += " ";
+      i += 2;
+      while (i < code.length && code[i] !== "\n") i += 1;
+      continue;
+    }
+    if (ch === "/" && next === "*") {
+      out += " ";
+      i += 2;
+      while (i < code.length && !(code[i] === "*" && code[i + 1] === "/")) i += 1;
+      i += 2;
+      continue;
+    }
+    out += ch;
+    i += 1;
+  }
+  return out;
+}
+
+function isForbiddenSpecifier(spec) {
+  return (
+    spec === "three" ||
+    spec.startsWith("three/") ||
+    spec === "./toon" ||
+    spec === "./toon.js" ||
+    spec === "./toon.ts"
+  );
+}
+
+export function hasForbiddenNoThreeImport(rawCode) {
+  const cleaned = stripCommentsPreservingLiterals(rawCode);
+  const re =
+    /(?:\bfrom\s*|\bimport\s*\(\s*|\bimport\s*|\brequire\s*\(\s*)(?:"([^"\n]+)"|'([^'\n]+)'|`([^`]+)`)/g;
+  let m;
+  while ((m = re.exec(cleaned)) !== null) {
+    const spec = m[1] ?? m[2] ?? m[3] ?? "";
+    if (isForbiddenSpecifier(spec)) {
+      return true;
+    }
+  }
+  return false;
+}
 
 function stripThreeFromRenderer(raw) {
   const target = 'import { ACESFilmicToneMapping, type ToneMapping } from "three";';
@@ -39,7 +104,7 @@ function stripThreeFromRenderer(raw) {
     target,
     "const ACESFilmicToneMapping = 4;\ntype ToneMapping = number;"
   );
-  if (NO_THREE_FORBIDDEN_RE.test(stripped)) {
+  if (hasForbiddenNoThreeImport(stripped)) {
     throw new Error("icf-sync: stripThreeFromRenderer left a residual Three import in renderer.ts");
   }
   return stripped;
@@ -51,7 +116,7 @@ function stripToonFromIndex(raw) {
     throw new Error("icf-sync: stripToonFromIndex failed to find toon export in index.ts");
   }
   const stripped = raw.replace(re, "\n");
-  if (NO_THREE_FORBIDDEN_RE.test(stripped)) {
+  if (hasForbiddenNoThreeImport(stripped)) {
     throw new Error("icf-sync: stripToonFromIndex left a residual toon reference in index.ts");
   }
   return stripped;
@@ -96,13 +161,22 @@ function main() {
   let tsExt = false;
   let noThree = false;
   let force = false;
+  let checkNoThreeDir = "";
   const positional = [];
-  for (const a of args) {
+  for (let i = 0; i < args.length; i += 1) {
+    const a = args[i];
     if (a === "--ts-ext") tsExt = true;
     else if (a === "--no-three") noThree = true;
     else if (a === "--force") force = true;
-    else if (a === "--help" || a === "-h") {
-      console.log("Usage: icf-sync <target-repo-dir> [--ts-ext] [--no-three] [--force]");
+    else if (a === "--check-no-three") {
+      const next = args[++i];
+      if (!next || next.startsWith("-")) {
+        console.error("--check-no-three requires a directory");
+        process.exit(2);
+      }
+      checkNoThreeDir = next;
+    } else if (a === "--help" || a === "-h") {
+      console.log("Usage: icf-sync <target-repo-dir> [--ts-ext] [--no-three] [--force] | --check-no-three <dir>");
       process.exit(0);
     } else if (a.startsWith("-")) {
       console.error(`Unknown flag: ${a}`);
@@ -110,6 +184,22 @@ function main() {
     } else {
       positional.push(a);
     }
+  }
+  if (checkNoThreeDir) {
+    const dirAbs = path.resolve(checkNoThreeDir);
+    const bad = [];
+    for (const ent of fs.readdirSync(dirAbs, { withFileTypes: true })) {
+      if (ent.isFile() && /\.(ts|tsx|js|mjs|cjs)$/i.test(ent.name)) {
+        const text = fs.readFileSync(path.join(dirAbs, ent.name), "utf8");
+        if (hasForbiddenNoThreeImport(text)) bad.push(ent.name);
+      }
+    }
+    if (bad.length > 0) {
+      console.error(`Unexpected three/toon dependency in: ${bad.join(", ")}`);
+      process.exit(1);
+    }
+    console.log(JSON.stringify({ ok: true, checkedDir: dirAbs, bad: [] }));
+    return;
   }
   if (positional.length !== 1 || !positional[0]) {
     console.error("Usage: icf-sync <target-repo-dir> [--ts-ext] [--no-three] [--force]");
@@ -144,7 +234,7 @@ function main() {
     const content = tsExt
       ? raw.replace(/from "\.\/([A-Za-z0-9_]+)\.js";/g, 'from "./$1.ts";')
       : raw;
-    if (noThree && NO_THREE_FORBIDDEN_RE.test(content)) {
+    if (noThree && hasForbiddenNoThreeImport(content)) {
       throw new Error(`icf-sync: module ${file} retains forbidden three/toon dependency under --no-three`);
     }
     const fullText = header + content;
@@ -240,4 +330,7 @@ function main() {
   console.log(JSON.stringify({ ok: true, outDir, noThree, synced: files }, null, 2));
 }
 
-main();
+const isCliEntry = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+if (isCliEntry) {
+  main();
+}

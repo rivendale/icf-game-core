@@ -431,24 +431,53 @@ describe("@icf/game-core v0.2 extensions", () => {
         expect(errText).toContain("require --url or --dist");
       }
 
-      // icf-sync NO_THREE_FORBIDDEN_RE catches spacing/template/subpath Three/toon imports without matching "threeish"
-      const syncSource = fs.readFileSync(path.join(binDir, "icf-sync.mjs"), "utf8");
-      const reMatch = syncSource.match(/const NO_THREE_FORBIDDEN_RE =\s*([\s\S]*?);/);
-      expect(reMatch).not.toBeNull();
-      const forbiddenRe = eval(reMatch![1]!) as RegExp;
-      expect(forbiddenRe.test('export * from"three/webgpu";')).toBe(true);
-      expect(forbiddenRe.test("import(`three/webgpu`);")).toBe(true);
-      expect(forbiddenRe.test('import "three/webgpu";')).toBe(true);
-      expect(forbiddenRe.test('import("threeish");')).toBe(false);
+      // icf-sync --check-no-three rejects comments/multiline/template-literal/toon dependencies without false-positives on "threeish"
+      const checkDir = path.join(tmpRoot, "no-three-check");
+      fs.mkdirSync(checkDir, { recursive: true });
+      const checkFile = path.join(checkDir, "probe.ts");
+      for (const badCode of [
+        'import(/* @vite-ignore */ "three");\n',
+        "import(`three/addons/${'x'}.js`);\n",
+        'export * from "./toon.js";\n',
+        'export * from"three/webgpu";\n',
+      ]) {
+        fs.writeFileSync(checkFile, badCode);
+        expect(() =>
+          execFileSync(process.execPath, [path.join(binDir, "icf-sync.mjs"), "--check-no-three", checkDir], { stdio: "pipe" })
+        ).toThrow();
+      }
+      fs.writeFileSync(checkFile, 'const s = import("threeish"); void s;\n');
+      const okCheck = execFileSync(
+        process.execPath,
+        [path.join(binDir, "icf-sync.mjs"), "--check-no-three", checkDir],
+        { encoding: "utf8", stdio: "pipe" }
+      );
+      expect(JSON.parse(okCheck).ok).toBe(true);
 
-      // Partial directory creation inside icf-sync (e.g. ENOSPC after creating src/) leaves zero intermediate dirs when a symlink blocks outDir
-      const partialFailRoot = path.join(tmpRoot, "partial-sync-fail");
-      fs.mkdirSync(path.join(partialFailRoot, "src/core"), { recursive: true });
-      fs.symlinkSync(path.join(tmpRoot, "nowhere"), path.join(partialFailRoot, "src/core/icf"));
-      expect(() =>
-        execFileSync(process.execPath, [path.join(binDir, "icf-sync.mjs"), partialFailRoot], { stdio: "pipe" })
-      ).toThrow();
-      expect(fs.existsSync(path.join(tmpRoot, "nowhere"))).toBe(false);
+      // Mid-chain ENOSPC after creating src/ rolls back every created directory cleanly (zero leftover src/)
+      const enospcRoot = path.join(tmpRoot, "enospc-sync");
+      fs.mkdirSync(enospcRoot, { recursive: true });
+      const syncPath = path.join(binDir, "icf-sync.mjs");
+      let enospcFailed = false;
+      try {
+        execFileSync(
+          process.execPath,
+          [
+            "--input-type=module",
+            "-e",
+            `import fs from "node:fs"; import { pathToFileURL } from "node:url";
+const orig = fs.mkdirSync; let calls = 0;
+fs.mkdirSync = (...args) => { calls += 1; if (calls === 2) throw Object.assign(new Error("ENOSPC"), { code: "ENOSPC" }); return orig(...args); };
+process.argv = [process.execPath, ${JSON.stringify(syncPath)}, ${JSON.stringify(enospcRoot)}];
+await import(pathToFileURL(${JSON.stringify(syncPath)}).href);`,
+          ],
+          { stdio: "pipe" }
+        );
+      } catch {
+        enospcFailed = true;
+      }
+      expect(enospcFailed).toBe(true);
+      expect(fs.existsSync(path.join(enospcRoot, "src"))).toBe(false);
 
       // create-icf-game validates explicit --name against npm naming rules (including builtins) and leaves zero partial dir on rejection
       for (const badName of ["My Game", "node_modules", "favicon.ico", "fs", "http", "demo~", "a".repeat(215)]) {

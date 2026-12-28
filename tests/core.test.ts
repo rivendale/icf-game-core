@@ -292,7 +292,16 @@ describe("InputController", () => {
     expect(gatedWinInput.getTouchCount()).toBe(0);
     win.emit("touchstart", { target: nonEmitterCanvas, touches: { length: 2 }, targetTouches: { length: 1 } });
     expect(gatedWinInput.getTouchCount()).toBe(1);
+    win.emit("touchend", { target: nonEmitterCanvas, touches: { length: 1 }, targetTouches: { length: 0 } });
+    expect(gatedWinInput.getTouchCount()).toBe(0);
     gatedWinInput.detach();
+
+    // No-canvas window touch fallback with undefined targetTouches still uses full touches.length
+    const winTouchNoTargetTouches = new InputController();
+    winTouchNoTargetTouches.attach(win, doc);
+    win.emit("touchstart", { target: {}, touches: { length: 2 } });
+    expect(winTouchNoTargetTouches.getTouchCount()).toBe(2);
+    winTouchNoTargetTouches.detach();
 
     input.detach();
   });
@@ -579,14 +588,24 @@ describe("StudioAudioEngine", () => {
       connect: (d) => d,
       disconnect: () => {},
     });
+    strictMock.ctx.createBufferSource = () => ({
+      buffer: null,
+      playbackRate: strictMakeParam(1),
+      loop: false,
+      onended: null,
+      start: () => {},
+      stop: () => {},
+      connect: (d) => d,
+      disconnect: () => {},
+    });
     const strictEngine = new StudioAudioEngine({ contextFactory: () => strictMock.ctx });
     await strictEngine.unlock();
-    expect(
-      strictEngine.playBuffer(
-        { duration: 0.1 },
-        { pan: 0 / 0, volume: Number.NaN, basePlaybackRate: Number.NaN, pitchJitter: Number.NaN }
-      )
-    ).not.toBeNull();
+    const strictSrc = strictEngine.playBuffer(
+      { duration: 0.1 },
+      { pan: 0 / 0, volume: Number.NaN, basePlaybackRate: Number.NaN, pitchJitter: Number.NaN }
+    );
+    expect(strictSrc).not.toBeNull();
+    expect(Number.isFinite(strictSrc!.playbackRate.value)).toBe(true);
     strictEngine.dispose();
     src?.onended?.(undefined as never);
     expect(mock.nodesDisconnected).toContain("source");

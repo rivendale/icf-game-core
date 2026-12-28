@@ -291,9 +291,16 @@ export class InputController {
   readonly handleTouchStart = (ev: TouchEventLike): void => {
     if (this.paused) return;
     if (this.canvas !== null && ev.target !== this.canvas) return;
-    const onCanvas = this.canvas !== null && this.attachedCanvas === this.canvas;
-    const list = this.canvas !== null ? (ev.targetTouches ?? ev.touches) : (ev.touches ?? ev.targetTouches);
-    this.touchCount = list ? (onCanvas || ev.targetTouches ? list.length : 1) : 1;
+    if (this.canvas === null) {
+      const list = ev.touches ?? ev.targetTouches;
+      this.touchCount = list ? list.length : 1;
+      return;
+    }
+    if (ev.targetTouches) {
+      this.touchCount = ev.targetTouches.length;
+    } else {
+      this.touchCount = this.attachedCanvas === this.canvas && ev.touches ? ev.touches.length : 1;
+    }
   };
 
   readonly handleTouchEnd = (ev: TouchEventLike): void => {
@@ -301,9 +308,17 @@ export class InputController {
       this.touchCount = 0;
       return;
     }
-    if (this.canvas !== null && ev.target !== undefined && ev.target !== this.canvas) return;
-    const list = this.canvas !== null ? (ev.targetTouches ?? ev.touches) : (ev.touches ?? ev.targetTouches);
-    this.touchCount = list ? list.length : 0;
+    if (this.canvas === null) {
+      const list = ev.touches ?? ev.targetTouches;
+      this.touchCount = list ? list.length : 0;
+      return;
+    }
+    if (ev.target !== undefined && ev.target !== this.canvas) return;
+    if (ev.targetTouches) {
+      this.touchCount = ev.targetTouches.length;
+    } else {
+      this.touchCount = 0;
+    }
   };
 
   readonly handleBlur = (): void => {

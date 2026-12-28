@@ -471,24 +471,60 @@ async function main() {
         const canvasLoc = page.locator("canvas").first();
         if (await canvasLoc.count()) {
           const isoState = await page.evaluate(() => {
-            const isChainVisible = (node) => {
+            const parsePx = (v) => {
+              const n = Number.parseFloat(v);
+              return Number.isFinite(n) && n > 0 ? n : 0;
+            };
+            const isCssVisible = (node) => {
+              const st = getComputedStyle(node);
+              if (st.visibility !== "visible") return false;
               let cur = node;
               while (cur && cur.nodeType === 1) {
                 const nst = getComputedStyle(cur);
-                if (
-                  nst.display === "none" ||
-                  nst.visibility !== "visible" ||
-                  Number.parseFloat(nst.opacity) === 0
-                ) {
+                if (nst.display === "none" || Number.parseFloat(nst.opacity) === 0) {
                   return false;
                 }
                 cur = cur.parentElement;
               }
               return true;
             };
+            const getCanvasClippedBox = (node) => {
+              const r = node.getBoundingClientRect();
+              let left = r.left;
+              let top = r.top;
+              let right = r.right;
+              let bottom = r.bottom;
+              const selfClip = getComputedStyle(node).clipPath;
+              if (selfClip && /inset\(\s*100%/.test(selfClip)) {
+                return { width: 0, height: 0 };
+              }
+              let cur = node.parentElement;
+              while (cur && cur.nodeType === 1 && cur !== document.documentElement) {
+                const cst = getComputedStyle(cur);
+                if (cst.clipPath && /inset\(\s*100%/.test(cst.clipPath)) {
+                  return { width: 0, height: 0 };
+                }
+                if (cst.overflowX !== "visible" || cst.overflowY !== "visible") {
+                  const ar = cur.getBoundingClientRect();
+                  if (cst.overflowX !== "visible") {
+                    left = Math.max(left, ar.left + parsePx(cst.borderLeftWidth));
+                    right = Math.min(right, ar.right - parsePx(cst.borderRightWidth));
+                  }
+                  if (cst.overflowY !== "visible") {
+                    top = Math.max(top, ar.top + parsePx(cst.borderTopWidth));
+                    bottom = Math.min(bottom, ar.bottom - parsePx(cst.borderBottomWidth));
+                  }
+                }
+                cur = cur.parentElement;
+              }
+              return { width: Math.max(0, right - left), height: Math.max(0, bottom - top) };
+            };
             const target = document.querySelector("canvas");
             if (!target) return { visible: false };
-            if (!isChainVisible(target)) return { visible: false };
+            const clippedBox = getCanvasClippedBox(target);
+            if (!isCssVisible(target) || clippedBox.width < 32 || clippedBox.height < 32) {
+              return { visible: false };
+            }
             const saved = new Map();
             for (const el of document.querySelectorAll("*")) {
               saved.set(el, el.getAttribute("style"));
@@ -571,17 +607,18 @@ async function main() {
               canvasBoxOk = r.width >= 32 && r.height >= 32 && c.width >= 32 && c.height >= 32;
             }
           }
+          const parsePx = (v) => {
+            const n = Number.parseFloat(v);
+            return Number.isFinite(n) && n > 0 ? n : 0;
+          };
           const isChainVisible = (el) => {
             const rect = el.getBoundingClientRect();
             if (rect.width <= 0 || rect.height <= 0) return false;
+            if (getComputedStyle(el).visibility !== "visible") return false;
             let cur = el;
             while (cur && cur.nodeType === 1) {
               const cst = getComputedStyle(cur);
-              if (
-                cst.display === "none" ||
-                cst.visibility !== "visible" ||
-                Number.parseFloat(cst.opacity) === 0
-              ) {
+              if (cst.display === "none" || Number.parseFloat(cst.opacity) === 0) {
                 return false;
               }
               cur = cur.parentElement;
@@ -594,27 +631,22 @@ async function main() {
             let top = r.top;
             let right = r.right;
             let bottom = r.bottom;
-            let clipToViewport = false;
+            let hasFixedAnc = false;
             const docSt = getComputedStyle(document.documentElement);
             const bodySt = document.body ? getComputedStyle(document.body) : null;
-            if (
+            const xClipDoc =
               docSt.overflowX === "hidden" ||
               docSt.overflowX === "clip" ||
+              (bodySt && (bodySt.overflowX === "hidden" || bodySt.overflowX === "clip"));
+            const yClipDoc =
               docSt.overflowY === "hidden" ||
               docSt.overflowY === "clip" ||
-              (bodySt &&
-                (bodySt.overflowX === "hidden" ||
-                  bodySt.overflowX === "clip" ||
-                  bodySt.overflowY === "hidden" ||
-                  bodySt.overflowY === "clip"))
-            ) {
-              clipToViewport = true;
-            }
+              (bodySt && (bodySt.overflowY === "hidden" || bodySt.overflowY === "clip"));
             let cur = el.parentElement;
             while (cur && cur.nodeType === 1) {
               const cst = getComputedStyle(cur);
               if (cst.position === "fixed" || cst.position === "sticky") {
-                clipToViewport = true;
+                hasFixedAnc = true;
               }
               if (
                 cur !== document.documentElement &&
@@ -623,32 +655,38 @@ async function main() {
               ) {
                 const ar = cur.getBoundingClientRect();
                 if (cst.overflowX !== "visible") {
-                  left = Math.max(left, ar.left);
-                  right = Math.min(right, ar.right);
+                  left = Math.max(left, ar.left + parsePx(cst.borderLeftWidth));
+                  right = Math.min(right, ar.right - parsePx(cst.borderRightWidth));
                 }
                 if (cst.overflowY !== "visible") {
-                  top = Math.max(top, ar.top);
-                  bottom = Math.min(bottom, ar.bottom);
+                  top = Math.max(top, ar.top + parsePx(cst.borderTopWidth));
+                  bottom = Math.min(bottom, ar.bottom - parsePx(cst.borderBottomWidth));
                 }
               }
               cur = cur.parentElement;
             }
             const selfSt = getComputedStyle(el);
             if (selfSt.position === "fixed" || selfSt.position === "sticky") {
-              clipToViewport = true;
+              hasFixedAnc = true;
             }
-            if (clipToViewport || left < 0 || top < 0) {
+            if (hasFixedAnc || xClipDoc || left < 0) {
               left = Math.max(left, 0);
-              top = Math.max(top, 0);
               right = Math.min(right, expectedW);
+            }
+            if (hasFixedAnc || yClipDoc || top < 0) {
+              top = Math.max(top, 0);
               bottom = Math.min(bottom, window.innerHeight);
             }
             return { left, top, right, bottom, width: Math.max(0, right - left), height: Math.max(0, bottom - top) };
           };
           const touchIssues = [];
-          const hudEls = hudSel ? [...document.querySelectorAll(hudSel)].filter(isChainVisible) : [];
-          const hudMissing = Boolean(hudSel) && hudEls.length === 0;
-          const hudRects = hudEls.map((el) => el.getBoundingClientRect());
+          const hudClippedRects = hudSel
+            ? [...document.querySelectorAll(hudSel)]
+                .filter(isChainVisible)
+                .map(getVisibleClipRect)
+                .filter((hr) => hr.width > 0 && hr.height > 0)
+            : [];
+          const hudMissing = Boolean(hudSel) && hudClippedRects.length === 0;
           if (touchSel) {
             const matched = document.querySelectorAll(touchSel);
             let visibleCount = 0;
@@ -665,9 +703,9 @@ async function main() {
               if (r.width < 44 || r.height < 44) {
                 touchIssues.push(`small:${Math.round(r.width)}x${Math.round(r.height)}`);
               }
-              for (const h of hudRects) {
-                const ow = Math.min(r.right, h.right) - Math.max(r.left, h.left);
-                const oh = Math.min(r.bottom, h.bottom) - Math.max(r.top, h.top);
+              for (const h of hudClippedRects) {
+                const ow = Math.min(clipped.right, h.right) - Math.max(clipped.left, h.left);
+                const oh = Math.min(clipped.bottom, h.bottom) - Math.max(clipped.top, h.top);
                 if (ow > 0 && oh > 0) {
                   touchIssues.push("overlap-hud");
                 }
