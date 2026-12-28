@@ -1,0 +1,376 @@
+export type AudioBus = "action" | "ui" | "ambience" | "music";
+
+export interface AudioParamLike {
+  value: number;
+  setValueAtTime?(value: number, startTime: number): void;
+  linearRampToValueAtTime?(value: number, endTime: number): void;
+  setTargetAtTime?(target: number, startTime: number, timeConstant: number): void;
+}
+
+export interface AudioNodeLike {
+  connect(destination: AudioNodeLike): AudioNodeLike;
+  disconnect(): void;
+}
+
+export interface GainNodeLike extends AudioNodeLike {
+  gain: AudioParamLike;
+}
+
+export interface DynamicsCompressorNodeLike extends AudioNodeLike {
+  threshold: AudioParamLike;
+  knee: AudioParamLike;
+  ratio: AudioParamLike;
+  attack: AudioParamLike;
+  release: AudioParamLike;
+}
+
+export interface StereoPannerNodeLike extends AudioNodeLike {
+  pan: AudioParamLike;
+}
+
+export interface BufferSourceNodeLike extends AudioNodeLike {
+  buffer: unknown;
+  playbackRate: AudioParamLike;
+  loop: boolean;
+  onended: (() => void) | null;
+  start(when?: number): void;
+  stop(when?: number): void;
+}
+
+export interface AudioContextLike {
+  state: string;
+  currentTime: number;
+  destination: AudioNodeLike;
+  resume(): Promise<void> | void;
+  close?(): Promise<void> | void;
+  createGain(): GainNodeLike;
+  createDynamicsCompressor(): DynamicsCompressorNodeLike;
+  createBufferSource(): BufferSourceNodeLike;
+  createStereoPanner?(): StereoPannerNodeLike;
+  addEventListener?(type: string, listener: () => void): void;
+  removeEventListener?(type: string, listener: () => void): void;
+  onstatechange?: (() => void) | null;
+}
+
+export interface AudioEventTargetLike {
+  addEventListener(type: string, listener: () => void, options?: { once?: boolean; passive?: boolean }): void;
+  removeEventListener(type: string, listener: () => void): void;
+}
+
+export interface PlayBufferOptions {
+  bus?: AudioBus;
+  volume?: number;
+  basePlaybackRate?: number;
+  pitchJitter?: number;
+  pan?: number;
+  panJitter?: number;
+  loop?: boolean;
+  random?: () => number;
+}
+
+export interface StudioAudioEngineOptions {
+  contextFactory?: () => AudioContextLike | null;
+  busVolumes?: Partial<Record<AudioBus, number>>;
+}
+
+const DEFAULT_BUS_VOLUMES: Record<AudioBus, number> = {
+  action: 1.0,
+  ui: 0.9,
+  ambience: 0.65,
+  music: 0.55,
+};
+
+const UNLOCK_EVENTS = ["pointerup", "touchend", "click", "pointerdown", "keydown"] as const;
+
+function defaultContextFactory(): AudioContextLike | null {
+  if (typeof globalThis === "undefined") return null;
+  const g = globalThis as unknown as {
+    AudioContext?: new () => AudioContextLike;
+    webkitAudioContext?: new () => AudioContextLike;
+  };
+  const Ctor = g.AudioContext ?? g.webkitAudioContext;
+  return Ctor ? new Ctor() : null;
+}
+
+function setParamSmooth(param: AudioParamLike, value: number, now: number, fadeSec: number): void {
+  if (fadeSec > 0 && param.setTargetAtTime) {
+    param.setTargetAtTime(value, now, Math.max(0.005, fadeSec / 3));
+  } else {
+    param.value = value;
+  }
+}
+
+/**
+ * WebAudio engine with first-gesture unlock, master DynamicsCompressorNode peak limiter,
+ * four mix buses (action/ui/ambience/music), music ducking, and auto-disconnecting playback.
+ */
+export class StudioAudioEngine {
+  private readonly contextFactory: () => AudioContextLike | null;
+  private ctx: AudioContextLike | null = null;
+  private masterGain: GainNodeLike | null = null;
+  private limiter: DynamicsCompressorNodeLike | null = null;
+  private readonly buses = new Map<AudioBus, GainNodeLike>();
+  private readonly busVolumes: Record<AudioBus, number>;
+  private muted = false;
+  private unlocked = false;
+  private duckTimer: ReturnType<typeof setTimeout> | null = null;
+  private unlockTarget: AudioEventTargetLike | null = null;
+  private lastUnlockTarget: AudioEventTargetLike | null = null;
+  private stateChangeBound = false;
+  private prevOnStateChange: (() => void) | null | undefined = undefined;
+
+  constructor(options: StudioAudioEngineOptions = {}) {
+    this.contextFactory = options.contextFactory ?? defaultContextFactory;
+    this.busVolumes = { ...DEFAULT_BUS_VOLUMES, ...options.busVolumes };
+  }
+
+  isUnlocked(): boolean {
+    return Boolean(this.unlocked && this.ctx && this.ctx.state === "running");
+  }
+
+  isMuted(): boolean {
+    return this.muted;
+  }
+
+  getContext(): AudioContextLike | null {
+    return this.ctx;
+  }
+
+  private ensureGraph(): AudioContextLike | null {
+    if (this.ctx) return this.ctx;
+    const ctx = this.contextFactory();
+    if (!ctx) return null;
+
+    const limiter = ctx.createDynamicsCompressor();
+    limiter.threshold.value = -2;
+    limiter.knee.value = 6;
+    limiter.ratio.value = 12;
+    limiter.attack.value = 0.003;
+    limiter.release.value = 0.08;
+
+    const masterGain = ctx.createGain();
+    masterGain.gain.value = this.muted ? 0 : 1;
+
+    masterGain.connect(limiter);
+    limiter.connect(ctx.destination);
+
+    const busNames: AudioBus[] = ["action", "ui", "ambience", "music"];
+    for (const bus of busNames) {
+      const g = ctx.createGain();
+      g.gain.value = this.busVolumes[bus];
+      g.connect(masterGain);
+      this.buses.set(bus, g);
+    }
+
+    this.ctx = ctx;
+    this.limiter = limiter;
+    this.masterGain = masterGain;
+    this.attachStateChangeListener(ctx);
+    return ctx;
+  }
+
+  private readonly onStateChange = (): void => {
+    const ctx = this.ctx;
+    if (!ctx) return;
+    if (ctx.state === "running") {
+      this.unlocked = true;
+      this.detachUnlockListeners();
+    } else if (ctx.state === "closed") {
+      this.unlocked = false;
+      this.detachUnlockListeners();
+    } else {
+      // Interrupted or suspended: require next user gesture to resume.
+      this.unlocked = false;
+      if (this.lastUnlockTarget) {
+        this.attachUnlockListeners(this.lastUnlockTarget);
+      }
+    }
+  };
+
+  private attachStateChangeListener(ctx: AudioContextLike): void {
+    if (this.stateChangeBound) return;
+    if (typeof ctx.addEventListener === "function") {
+      ctx.addEventListener("statechange", this.onStateChange);
+      this.stateChangeBound = true;
+    } else if ("onstatechange" in ctx) {
+      this.prevOnStateChange = ctx.onstatechange;
+      ctx.onstatechange = () => {
+        this.prevOnStateChange?.();
+        this.onStateChange();
+      };
+      this.stateChangeBound = true;
+    }
+  }
+
+  private detachStateChangeListener(ctx: AudioContextLike | null): void {
+    if (!ctx || !this.stateChangeBound) return;
+    if (typeof ctx.removeEventListener === "function") {
+      ctx.removeEventListener("statechange", this.onStateChange);
+    } else if ("onstatechange" in ctx) {
+      ctx.onstatechange = this.prevOnStateChange ?? null;
+      this.prevOnStateChange = undefined;
+    }
+    this.stateChangeBound = false;
+  }
+
+  async unlock(): Promise<boolean> {
+    const ctx = this.ensureGraph();
+    if (!ctx || ctx.state === "closed") {
+      this.unlocked = false;
+      return false;
+    }
+    if (ctx.state !== "running") {
+      try {
+        await ctx.resume();
+      } catch {
+        // Autoplay policy or interrupted context can reject resume()
+      }
+    }
+    this.unlocked = ctx.state === "running";
+    if (this.unlocked) {
+      this.detachUnlockListeners();
+    }
+    return this.unlocked;
+  }
+
+  private readonly onFirstGesture = (): void => {
+    void this.unlock();
+  };
+
+  attachUnlockListeners(
+    target: AudioEventTargetLike | undefined = typeof window !== "undefined" ? window : undefined
+  ): void {
+    if (target) {
+      this.lastUnlockTarget = target;
+    }
+    this.detachUnlockListeners();
+    if (!target || this.isUnlocked()) return;
+    for (const ev of UNLOCK_EVENTS) {
+      target.addEventListener(ev, this.onFirstGesture, { passive: true });
+    }
+    this.unlockTarget = target;
+  }
+
+  detachUnlockListeners(): void {
+    if (!this.unlockTarget) return;
+    for (const ev of UNLOCK_EVENTS) {
+      this.unlockTarget.removeEventListener(ev, this.onFirstGesture);
+    }
+    this.unlockTarget = null;
+  }
+
+  setMuted(muted: boolean): void {
+    this.muted = muted;
+    if (this.masterGain && this.ctx) {
+      setParamSmooth(this.masterGain.gain, muted ? 0 : 1, this.ctx.currentTime, 0.02);
+    }
+  }
+
+  setBusVolume(bus: AudioBus, volume: number): void {
+    const clamped = Math.max(0, Math.min(2, volume));
+    this.busVolumes[bus] = clamped;
+    const node = this.buses.get(bus);
+    if (node && this.ctx) {
+      setParamSmooth(node.gain, clamped, this.ctx.currentTime, 0.02);
+    }
+  }
+
+  getBusVolume(bus: AudioBus): number {
+    return this.busVolumes[bus];
+  }
+
+  duckMusic(duckFactor = 0.35, holdMs = 350, fadeMs = 120): void {
+    const ctx = this.ensureGraph();
+    const musicBus = this.buses.get("music");
+    if (!ctx || !musicBus) return;
+
+    const targetGain = this.busVolumes.music * Math.max(0, Math.min(1, duckFactor));
+    setParamSmooth(musicBus.gain, targetGain, ctx.currentTime, fadeMs / 1000);
+
+    if (this.duckTimer !== null) {
+      clearTimeout(this.duckTimer);
+    }
+    this.duckTimer = setTimeout(() => {
+      this.duckTimer = null;
+      if (this.ctx && musicBus) {
+        setParamSmooth(musicBus.gain, this.busVolumes.music, this.ctx.currentTime, fadeMs / 1000);
+      }
+    }, Math.max(0, holdMs));
+  }
+
+  playBuffer(buffer: unknown, options: PlayBufferOptions = {}): BufferSourceNodeLike | null {
+    const ctx = this.ensureGraph();
+    if (!ctx || ctx.state !== "running") return null;
+    const busName = options.bus ?? "action";
+    const busNode = this.buses.get(busName);
+    if (!busNode) return null;
+
+    const rand = options.random ?? Math.random;
+    const source = ctx.createBufferSource();
+    source.buffer = buffer;
+    source.loop = Boolean(options.loop);
+
+    const pitchJitter = options.pitchJitter ?? 0;
+    const baseRate = options.basePlaybackRate ?? 1;
+    const rateOffset = pitchJitter > 0 ? (rand() * 2 - 1) * pitchJitter : 0;
+    source.playbackRate.value = Math.max(0.25, baseRate + rateOffset);
+
+    const gainNode = ctx.createGain();
+    gainNode.gain.value = Math.max(0, options.volume ?? 1);
+
+    let panner: StereoPannerNodeLike | null = null;
+    const basePan = options.pan ?? 0;
+    const panJitter = options.panJitter ?? 0;
+    const panValue = Math.max(-1, Math.min(1, basePan + (panJitter > 0 ? (rand() * 2 - 1) * panJitter : 0)));
+
+    if (ctx.createStereoPanner && (panValue !== 0 || panJitter > 0)) {
+      panner = ctx.createStereoPanner();
+      panner.pan.value = panValue;
+      source.connect(gainNode);
+      gainNode.connect(panner);
+      panner.connect(busNode);
+    } else {
+      source.connect(gainNode);
+      gainNode.connect(busNode);
+    }
+
+    source.onended = () => {
+      source.disconnect();
+      gainNode.disconnect();
+      panner?.disconnect();
+    };
+    source.start(0);
+    return source;
+  }
+
+  dispose(): void {
+    this.detachUnlockListeners();
+    this.lastUnlockTarget = null;
+    if (this.duckTimer !== null) {
+      clearTimeout(this.duckTimer);
+      this.duckTimer = null;
+    }
+    this.limiter?.disconnect();
+    this.masterGain?.disconnect();
+    for (const bus of this.buses.values()) {
+      bus.disconnect();
+    }
+    this.buses.clear();
+    this.limiter = null;
+    this.masterGain = null;
+    this.unlocked = false;
+    const ctx = this.ctx;
+    this.ctx = null;
+    this.detachStateChangeListener(ctx);
+    if (ctx && ctx.state !== "closed") {
+      try {
+        const res = ctx.close?.();
+        if (res && typeof (res as Promise<void>).catch === "function") {
+          (res as Promise<void>).catch(() => {});
+        }
+      } catch {
+        // Ignore close errors on mock or already-closed contexts
+      }
+    }
+  }
+}

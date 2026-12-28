@@ -1,0 +1,35 @@
+{
+  "name": "@icf/game-core",
+  "version": "0.2.0",
+  "type": "module",
+  "private": true,
+  "description": "Lean shared runtime primitives, mobile/audio/MP utilities, QA runner, and starter CLI for ICF Games (Three.js r188 WebGPU/WebGL2 + Canvas).",
+  "main": "./dist/icf-game-core.js",
+  "module": "./dist/icf-game-core.js",
+  "bin": {
+    "icf-qa": "./bin/icf-qa.mjs",
+    "icf-sync": "./bin/icf-sync.mjs",
+    "create-icf-game": "./bin/create-icf-game.mjs"
+  },
+  "exports": {
+    ".": {
+      "import": "./dist/icf-game-core.js"
+    }
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "build": "tsc --noEmit && vite build"
+  },
+  "dependencies": {
+    "three": "0.188.0"
+  },
+  "devDependencies": {
+    "@gltf-transform/cli": "^4.5.1",
+    "@types/three": "0.188.0",
+    "meshoptimizer": "^1.3.0",
+    "typescript": "~5.8.0",
+    "vite": "^6.2.0",
+    "vitest": "^3.0.9"
+  }
+}
