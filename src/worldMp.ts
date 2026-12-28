@@ -56,6 +56,7 @@ export function buildWorldRelayWsUrl(
     }
     url.protocol = url.protocol === "http:" || url.protocol === "ws:" ? "ws:" : "wss:";
     url.pathname = "/ws";
+    url.hash = "";
     url.searchParams.set("game", gameId);
     url.searchParams.set("room", normalized);
     return url.toString();

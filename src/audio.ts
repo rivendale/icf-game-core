@@ -113,6 +113,7 @@ export class StudioAudioEngine {
   private readonly busVolumes: Record<AudioBus, number>;
   private muted = false;
   private unlocked = false;
+  private musicDuckFactor = 1;
   private duckTimer: ReturnType<typeof setTimeout> | null = null;
   private unlockTarget: AudioEventTargetLike | null = null;
   private lastUnlockTarget: AudioEventTargetLike | null = null;
@@ -271,7 +272,8 @@ export class StudioAudioEngine {
     this.busVolumes[bus] = clamped;
     const node = this.buses.get(bus);
     if (node && this.ctx) {
-      setParamSmooth(node.gain, clamped, this.ctx.currentTime, 0.02);
+      const effective = bus === "music" ? clamped * this.musicDuckFactor : clamped;
+      setParamSmooth(node.gain, effective, this.ctx.currentTime, 0.02);
     }
   }
 
@@ -284,7 +286,8 @@ export class StudioAudioEngine {
     const musicBus = this.buses.get("music");
     if (!ctx || !musicBus) return;
 
-    const targetGain = this.busVolumes.music * Math.max(0, Math.min(1, duckFactor));
+    this.musicDuckFactor = Math.max(0, Math.min(1, duckFactor));
+    const targetGain = this.busVolumes.music * this.musicDuckFactor;
     setParamSmooth(musicBus.gain, targetGain, ctx.currentTime, fadeMs / 1000);
 
     if (this.duckTimer !== null) {
@@ -292,6 +295,7 @@ export class StudioAudioEngine {
     }
     this.duckTimer = setTimeout(() => {
       this.duckTimer = null;
+      this.musicDuckFactor = 1;
       if (this.ctx && musicBus) {
         setParamSmooth(musicBus.gain, this.busVolumes.music, this.ctx.currentTime, fadeMs / 1000);
       }
@@ -358,6 +362,7 @@ export class StudioAudioEngine {
     this.buses.clear();
     this.limiter = null;
     this.masterGain = null;
+    this.musicDuckFactor = 1;
     this.unlocked = false;
     const ctx = this.ctx;
     this.ctx = null;

@@ -90,6 +90,18 @@ function main() {
   for (const { dest, fullText } of pendingWrites) {
     fs.writeFileSync(dest, fullText, "utf8");
   }
+  const staleToon = path.join(outDir, "toon.ts");
+  if (noThree && fs.existsSync(staleToon)) {
+    const existingToon = fs.readFileSync(staleToon, "utf8");
+    const recordedToon = prevManifest["toon.ts"];
+    if (!force && (!recordedToon || sha256(existingToon) !== recordedToon)) {
+      console.error(
+        `Refusing to remove locally modified ${staleToon} under --no-three. Re-run with --force to replace.`
+      );
+      process.exit(1);
+    }
+    fs.unlinkSync(staleToon);
+  }
   fs.writeFileSync(manifestPath, JSON.stringify(nextManifest, null, 2) + "\n", "utf8");
   console.log(JSON.stringify({ ok: true, outDir, noThree, synced: files }, null, 2));
 }

@@ -227,6 +227,13 @@ describe("InputController", () => {
     canvas2.emit("pointerdown", { target: canvas2, clientX: 42, clientY: 24, button: 0, pointerId: 7 });
     expect(input.getPointerState().activePointerId).toBe(7);
 
+    // Without a canvas target (window-level touch fallback), `touches` tracks multi-element fingers accurately
+    const noCanvasInput = new InputController();
+    noCanvasInput.attach(win, doc);
+    win.emit("touchstart", { target: {}, touches: { length: 2 }, targetTouches: { length: 1 } });
+    expect(noCanvasInput.getTouchCount()).toBe(2);
+    noCanvasInput.detach();
+
     input.detach();
   });
 
@@ -413,8 +420,12 @@ describe("StudioAudioEngine", () => {
     const musicGainNode = mock.createdGains[4]!;
     expect(musicGainNode.gain.value).toBeCloseTo(musicBefore * 0.25, 4);
 
+    // Changing music bus volume mid-duck must preserve the active duck factor
+    engine.setBusVolume("music", 0.5);
+    expect(musicGainNode.gain.value).toBeCloseTo(0.5 * 0.25, 4);
+
     vi.advanceTimersByTime(250);
-    expect(musicGainNode.gain.value).toBeCloseTo(musicBefore, 4);
+    expect(musicGainNode.gain.value).toBeCloseTo(0.5, 4);
 
     const src = engine.playBuffer({ duration: 0.2 }, {
       bus: "action",

@@ -170,7 +170,7 @@ function main() {
 
   const mainTs =
     cfg.mode === "3d"
-      ? `import { WebGLRenderer, Scene, PerspectiveCamera, Color, Timer } from "three";
+      ? `import { WebGLRenderer, Scene, PerspectiveCamera, Color, Timer, Mesh, BoxGeometry, MeshBasicMaterial } from "three";
 import { AdaptiveDprController, FrameClock, InputController, StudioAudioEngine, createRendererConfig } from "./core/icf/index.js";
 
 const canvas = document.getElementById("game") as HTMLCanvasElement;
@@ -183,7 +183,10 @@ renderer.setSize(window.innerWidth, window.innerHeight, false);
 const scene = new Scene();
 scene.background = new Color("#111923");
 const camera = new PerspectiveCamera(55, window.innerWidth / Math.max(1, window.innerHeight), 0.1, 200);
-camera.position.set(0, 3, 6);
+camera.position.set(0, 2, 5);
+const marker = new Mesh(new BoxGeometry(1, 1, 1), new MeshBasicMaterial({ color: "#e5a93c" }));
+marker.rotation.set(0.4, 0.6, 0);
+scene.add(marker);
 
 const input = new InputController({ canvas });
 const audio = new StudioAudioEngine();
@@ -201,8 +204,8 @@ window.addEventListener("resize", () => {
 });
 
 function loop(now: number) {
-  clock.stepFromTimer(timer, () => {
-    // Fixed simulation step (<= 1/90s)
+  clock.stepFromTimer(timer, (dt) => {
+    marker.rotation.y += dt * 0.6;
   }, now);
   renderer.render(scene, camera);
   requestAnimationFrame(loop);
@@ -230,6 +233,8 @@ function loop(now: number) {
   canvas.height = window.innerHeight;
   ctx.fillStyle = "#111923";
   ctx.fillRect(0, 0, canvas.width, canvas.height);
+  ctx.fillStyle = "#e5a93c";
+  ctx.fillRect(Math.floor(canvas.width / 2) - 24, Math.floor(canvas.height / 2) - 24, 48, 48);
   requestAnimationFrame(loop);
 }
 requestAnimationFrame(loop);

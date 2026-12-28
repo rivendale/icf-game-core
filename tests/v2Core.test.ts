@@ -178,7 +178,7 @@ describe("@icf/game-core v0.2 extensions", () => {
       `https://ridgecity.icf.games/?join=${code}`
     );
     expect(
-      buildWorldRelayWsUrl("https://icf-world-mp.example.workers.dev", "ridgecity", code)
+      buildWorldRelayWsUrl("https://icf-world-mp.example.workers.dev/#menu", "ridgecity", code)
     ).toBe(`wss://icf-world-mp.example.workers.dev/ws?game=ridgecity&room=${code}`);
     expect(buildWorldRelayWsUrl("localhost:8787", "ridgecity", code)).toBeNull();
     expect(computeReconnectDelayMs(3, { baseMs: 500, maxMs: 10000, jitterRatio: 0 })).toBe(4000);
@@ -206,15 +206,26 @@ describe("@icf/game-core v0.2 extensions", () => {
       serverTime: epochMs,
       players: [
         { slotId: 2, x: 12.25, y: 0.5, z: -44.75, yaw: 1.5, speed: 18, mode: 1, vehicleKind: 3, colorIdx: 4, flags: 7 },
+        { slotId: 9, x: -8.5, y: 3.25, z: 19.5, yaw: -0.75, speed: 24.5, mode: 2, vehicleKind: 5, colorIdx: 11, flags: 99 },
       ],
     });
     const decoded = decodeWorldSnapshot(encoded);
     expect(decoded).not.toBeNull();
     expect(decoded!.tick).toBe(42);
     expect(decoded!.serverTime).toBe(epochMs);
+    expect(decoded!.players).toHaveLength(2);
     expect(decoded!.players[0]).toMatchObject({ slotId: 2, mode: 1, vehicleKind: 3, colorIdx: 4, flags: 7 });
     expect(decoded!.players[0]!.x).toBeCloseTo(12.25, 4);
+    expect(decoded!.players[0]!.y).toBeCloseTo(0.5, 4);
     expect(decoded!.players[0]!.z).toBeCloseTo(-44.75, 4);
+    expect(decoded!.players[0]!.yaw).toBeCloseTo(1.5, 4);
+    expect(decoded!.players[0]!.speed).toBeCloseTo(18, 4);
+    expect(decoded!.players[1]).toMatchObject({ slotId: 9, mode: 2, vehicleKind: 5, colorIdx: 11, flags: 99 });
+    expect(decoded!.players[1]!.x).toBeCloseTo(-8.5, 4);
+    expect(decoded!.players[1]!.y).toBeCloseTo(3.25, 4);
+    expect(decoded!.players[1]!.z).toBeCloseTo(19.5, 4);
+    expect(decoded!.players[1]!.yaw).toBeCloseTo(-0.75, 4);
+    expect(decoded!.players[1]!.speed).toBeCloseTo(24.5, 4);
     expect(decodeWorldSnapshot(encoded.slice(0, 5))).toBeNull();
   });
 
@@ -248,8 +259,22 @@ describe("@icf/game-core v0.2 extensions", () => {
       expect(fs.readFileSync(path.join(proj2d, "index.html"), "utf8")).not.toContain("<script>alert(1)</script>");
       expect(fs.readFileSync(path.join(proj2d, "src/core/icf/renderer.ts"), "utf8")).not.toContain('from "three"');
 
-      // Link toolchain dependencies without three so 2D typecheck + Vite build prove zero three dependency
-      fs.symlinkSync(repoModules, path.join(proj2d, "node_modules"));
+      // Construct an isolated node_modules WITHOUT three or @types/three to prove 2D builds genuinely free of three
+      const isolatedMods = path.join(proj2d, "node_modules");
+      fs.mkdirSync(isolatedMods, { recursive: true });
+      for (const ent of fs.readdirSync(repoModules, { withFileTypes: true })) {
+        if (ent.name === "three") continue;
+        if (ent.name === "@types") {
+          const typesDir = path.join(isolatedMods, "@types");
+          fs.mkdirSync(typesDir, { recursive: true });
+          for (const tEnt of fs.readdirSync(path.join(repoModules, "@types"), { withFileTypes: true })) {
+            if (tEnt.name === "three") continue;
+            fs.symlinkSync(path.join(repoModules, "@types", tEnt.name), path.join(typesDir, tEnt.name));
+          }
+          continue;
+        }
+        fs.symlinkSync(path.join(repoModules, ent.name), path.join(isolatedMods, ent.name));
+      }
       execFileSync(path.join(repoModules, ".bin/tsc"), ["--noEmit"], { cwd: proj2d });
       execFileSync(path.join(repoModules, ".bin/vite"), ["build"], { cwd: proj2d });
 
@@ -260,17 +285,32 @@ describe("@icf/game-core v0.2 extensions", () => {
       );
       expect(JSON.parse(cleanQa).ok).toBe(true);
 
-      // Positive leak hit MUST exit non-zero
-      fs.writeFileSync(path.join(proj2d, "dist/leaked.js"), "window.__qaPose = () => {};\n");
+      // Positive leak hits for __qa* AND globalThis.__GAME__ / bracketed __GAME__ MUST exit non-zero
+      for (const bad of ["window.__qaPose = () => {};\n", "globalThis.__GAME__={};\n", 'w["__GAME__"]={};\n']) {
+        const leakFile = path.join(proj2d, "dist/leaked.js");
+        fs.writeFileSync(leakFile, bad);
+        expect(() =>
+          execFileSync(process.execPath, [
+            path.join(binDir, "icf-qa.mjs"),
+            "--assert-no-qa-leak",
+            path.join(proj2d, "dist"),
+          ])
+        ).toThrow();
+        fs.unlinkSync(leakFile);
+      }
+
+      // Invalid numeric CLI flags & missing leak directories MUST fail closed
       expect(() =>
         execFileSync(process.execPath, [
           path.join(binDir, "icf-qa.mjs"),
-          "--assert-no-qa-leak",
+          "--dist",
           path.join(proj2d, "dist"),
+          "--min-font-selector",
+          "a",
+          "--min-font-px",
+          "abc",
         ])
       ).toThrow();
-
-      // Missing leak directory MUST fail closed
       expect(() =>
         execFileSync(process.execPath, [
           path.join(binDir, "icf-qa.mjs"),
@@ -278,6 +318,12 @@ describe("@icf/game-core v0.2 extensions", () => {
           path.join(tmpRoot, "does-not-exist"),
         ])
       ).toThrow();
+
+      // Switching from full 3D sync to --no-three cleans up stale toon.ts cleanly
+      execFileSync(process.execPath, [path.join(binDir, "icf-sync.mjs"), proj2d]);
+      expect(fs.existsSync(path.join(proj2d, "src/core/icf/toon.ts"))).toBe(true);
+      execFileSync(process.execPath, [path.join(binDir, "icf-sync.mjs"), proj2d, "--no-three"]);
+      expect(fs.existsSync(path.join(proj2d, "src/core/icf/toon.ts"))).toBe(false);
 
       // Local edit guard in icf-sync refuses silent overwrite unless --force
       fs.appendFileSync(path.join(proj2d, "src/core/icf/mobile.ts"), "// local edit\n");

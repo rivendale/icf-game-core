@@ -3,11 +3,12 @@
  * Shared headless Playwright QA runner for ICF Games & static web builds.
  * Checks desktop + mobile portrait/compact/landscape viewports, console/page errors,
  * horizontal overflow against target viewport width, >=44px touch targets, min text size,
- * real rendered canvas pixel buffer, and fail-closed built-bundle __qa / __GAME__ scanning.
+ * real rendered canvas pixel content (2D + WebGL/WebGPU), and fail-closed __qa / __GAME__ checks.
  */
 import http from "node:http";
 import fs from "node:fs";
 import path from "node:path";
+import zlib from "node:zlib";
 import { createRequire } from "node:module";
 
 const require = createRequire(import.meta.url);
@@ -18,6 +19,22 @@ function requireValue(argv, idx, flag) {
     throw new Error(`Flag ${flag} requires a non-empty value`);
   }
   return val;
+}
+
+function requireFinitePositive(raw, flag) {
+  const n = Number(raw);
+  if (!Number.isFinite(n) || n <= 0) {
+    throw new Error(`Flag ${flag} requires a finite positive number (got "${raw}")`);
+  }
+  return n;
+}
+
+function requireFiniteNonNegative(raw, flag) {
+  const n = Number(raw);
+  if (!Number.isFinite(n) || n < 0) {
+    throw new Error(`Flag ${flag} requires a finite non-negative number (got "${raw}")`);
+  }
+  return n;
 }
 
 function parseArgs(argv) {
@@ -41,12 +58,12 @@ function parseArgs(argv) {
     else if (k === "--url") args.url = requireValue(argv, ++i, k);
     else if (k === "--dist") args.dist = requireValue(argv, ++i, k);
     else if (k === "--out") args.out = requireValue(argv, ++i, k);
-    else if (k === "--wait-ms") args.waitMs = Number(requireValue(argv, ++i, k));
+    else if (k === "--wait-ms") args.waitMs = requireFiniteNonNegative(requireValue(argv, ++i, k), k);
     else if (k === "--canvas") args.canvas = true;
     else if (k === "--touch-selector") args.touchSelector = requireValue(argv, ++i, k);
     else if (k === "--hud-selector") args.hudSelector = requireValue(argv, ++i, k);
     else if (k === "--min-font-selector") args.minFontSelector = requireValue(argv, ++i, k);
-    else if (k === "--min-font-px") args.minFontPx = Number(requireValue(argv, ++i, k));
+    else if (k === "--min-font-px") args.minFontPx = requireFinitePositive(requireValue(argv, ++i, k), k);
     else if (k === "--assert-no-qa-leak") args.assertNoQaLeak = requireValue(argv, ++i, k);
     else if (k === "--click-selector") args.clickSelector = requireValue(argv, ++i, k);
     else throw new Error(`Unknown flag: ${k}`);
@@ -68,6 +85,8 @@ const MIME = {
   ".wasm": "application/wasm",
 };
 
+const QA_LEAK_RE = /__qa[A-Za-z0-9_]*|\b__GAME__\b/;
+
 function scanDirForQaLeak(dir) {
   const root = path.resolve(dir);
   if (!fs.existsSync(root) || !fs.statSync(root).isDirectory()) {
@@ -86,7 +105,7 @@ function scanDirForQaLeak(dir) {
       } else if (/\.(js|mjs|html)$/i.test(ent.name)) {
         scannedFiles += 1;
         const text = fs.readFileSync(full, "utf8");
-        if (/__qa[A-Za-z0-9_]*|window\.__GAME__/.test(text)) {
+        if (QA_LEAK_RE.test(text)) {
           hits.push(path.relative(root, full));
         }
       }
@@ -96,6 +115,100 @@ function scanDirForQaLeak(dir) {
     throw new Error(`QA leak scan found zero .js/.mjs/.html files in ${root}`);
   }
   return { hits, scannedFiles };
+}
+
+function paethPredictor(a, b, c) {
+  const p = a + b - c;
+  const pa = Math.abs(p - a);
+  const pb = Math.abs(p - b);
+  const pc = Math.abs(p - c);
+  if (pa <= pb && pa <= pc) return a;
+  if (pb <= pc) return b;
+  return c;
+}
+
+/**
+ * Decode an 8-bit PNG screenshot buffer and verify it has rendered visible pixels
+ * and >1 distinct color (detects completely blank or uniform unpainted WebGL/2D canvases).
+ */
+function inspectPngBuffer(buf) {
+  if (!Buffer.isBuffer(buf) || buf.length < 32) return { painted: false, distinctColors: 0 };
+  const sig = "89504e470d0a1a0a";
+  if (buf.subarray(0, 8).toString("hex") !== sig) return { painted: false, distinctColors: 0 };
+
+  let width = 0;
+  let height = 0;
+  let bitDepth = 0;
+  let colorType = 0;
+  const idatChunks = [];
+  let offset = 8;
+  while (offset + 8 <= buf.length) {
+    const len = buf.readUInt32BE(offset);
+    const type = buf.subarray(offset + 4, offset + 8).toString("ascii");
+    const dataStart = offset + 8;
+    const dataEnd = dataStart + len;
+    if (dataEnd > buf.length) break;
+    if (type === "IHDR" && len >= 13) {
+      width = buf.readUInt32BE(dataStart);
+      height = buf.readUInt32BE(dataStart + 4);
+      bitDepth = buf.readUInt8(dataStart + 8);
+      colorType = buf.readUInt8(dataStart + 9);
+    } else if (type === "IDAT") {
+      idatChunks.push(buf.subarray(dataStart, dataEnd));
+    } else if (type === "IEND") {
+      break;
+    }
+    offset = dataEnd + 4;
+  }
+  if (!width || !height || bitDepth !== 8 || idatChunks.length === 0) {
+    return { painted: false, distinctColors: 0 };
+  }
+  const bpp = colorType === 6 ? 4 : colorType === 2 ? 3 : 0;
+  if (!bpp) return { painted: buf.length > 200, distinctColors: buf.length > 200 ? 2 : 0 };
+
+  const raw = zlib.inflateSync(Buffer.concat(idatChunks));
+  const stride = width * bpp;
+  if (raw.length < (stride + 1) * height) return { painted: false, distinctColors: 0 };
+
+  const prev = new Uint8Array(stride);
+  const curr = new Uint8Array(stride);
+  const colors = new Set();
+  let opaquePixels = 0;
+  const rowStep = Math.max(1, Math.floor(height / 32));
+  const colStep = Math.max(1, Math.floor(width / 32));
+
+  for (let y = 0; y < height; y += 1) {
+    const rowStart = y * (stride + 1);
+    const filter = raw[rowStart];
+    for (let x = 0; x < stride; x += 1) {
+      const val = raw[rowStart + 1 + x];
+      const a = x >= bpp ? curr[x - bpp] : 0;
+      const b = prev[x];
+      const c = x >= bpp ? prev[x - bpp] : 0;
+      if (filter === 0) curr[x] = val;
+      else if (filter === 1) curr[x] = (val + a) & 0xff;
+      else if (filter === 2) curr[x] = (val + b) & 0xff;
+      else if (filter === 3) curr[x] = (val + ((a + b) >> 1)) & 0xff;
+      else if (filter === 4) curr[x] = (val + paethPredictor(a, b, c)) & 0xff;
+      else return { painted: false, distinctColors: 0 };
+    }
+    if (y % rowStep === 0) {
+      for (let px = 0; px < width; px += colStep) {
+        const idx = px * bpp;
+        const r = curr[idx];
+        const g = curr[idx + 1];
+        const bl = curr[idx + 2];
+        const al = bpp === 4 ? curr[idx + 3] : 255;
+        if (al > 0) opaquePixels += 1;
+        colors.add(`${r},${g},${bl},${al}`);
+        if (colors.size >= 8 && opaquePixels > 0) {
+          return { painted: true, distinctColors: colors.size };
+        }
+      }
+    }
+    prev.set(curr);
+  }
+  return { painted: opaquePixels > 0 && colors.size > 1, distinctColors: colors.size };
 }
 
 function startStaticServer(rootDir) {
@@ -132,7 +245,6 @@ function startStaticServer(rootDir) {
         }
       }
       if (!fs.existsSync(target)) {
-        // Return genuine 404 for asset/extension URLs so missing JS/CSS/GLB/PNG fails loudly.
         if (path.extname(safeRel) !== "") {
           res.writeHead(404);
           res.end("Not Found");
@@ -160,13 +272,23 @@ function startStaticServer(rootDir) {
         return;
       }
       const ext = path.extname(realTarget).toLowerCase();
-      res.writeHead(200, { "Content-Type": MIME[ext] ?? "application/octet-stream" });
       const stream = fs.createReadStream(realTarget);
-      stream.on("error", () => {
-        if (!res.headersSent) res.writeHead(500);
-        res.end();
+      let opened = false;
+      stream.once("open", () => {
+        opened = true;
+        if (!res.headersSent) {
+          res.writeHead(200, { "Content-Type": MIME[ext] ?? "application/octet-stream" });
+        }
+        stream.pipe(res);
       });
-      stream.pipe(res);
+      stream.on("error", () => {
+        if (!opened && !res.headersSent) {
+          res.writeHead(500);
+          res.end("Read failed");
+        } else {
+          res.destroy();
+        }
+      });
     });
     server.on("error", reject);
     server.listen(0, "127.0.0.1", () => {
@@ -307,12 +429,15 @@ async function main() {
         }
       }
 
-      let canvasScreenshotBytes = 0;
+      let pngCheck = { painted: true, distinctColors: 0, bytes: 0 };
       if (args.canvas) {
         const canvasLoc = page.locator("canvas").first();
         if (await canvasLoc.count()) {
           const shot = await canvasLoc.screenshot();
-          canvasScreenshotBytes = shot.byteLength;
+          const parsed = inspectPngBuffer(shot);
+          pngCheck = { ...parsed, bytes: shot.byteLength };
+        } else {
+          pngCheck = { painted: false, distinctColors: 0, bytes: 0 };
         }
       }
 
@@ -320,46 +445,26 @@ async function main() {
         ({ expectedW, checkCanvas, touchSel, hudSel, fontSel, minFontPx }) => {
           const overflowX = document.documentElement.scrollWidth > expectedW + 1;
           let canvasBoxOk = true;
-          let canvasPainted = true;
           if (checkCanvas) {
             const c = document.querySelector("canvas");
             if (!c) {
               canvasBoxOk = false;
-              canvasPainted = false;
             } else {
               const r = c.getBoundingClientRect();
               canvasBoxOk = r.width >= 32 && r.height >= 32 && c.width >= 32 && c.height >= 32;
-              const ctx2d = c.getContext("2d");
-              if (ctx2d) {
-                const sample = ctx2d.getImageData(
-                  0,
-                  0,
-                  Math.min(16, c.width),
-                  Math.min(16, c.height)
-                ).data;
-                let anyAlpha = false;
-                for (let i = 3; i < sample.length; i += 4) {
-                  if (sample[i] > 0) {
-                    anyAlpha = true;
-                    break;
-                  }
-                }
-                canvasPainted = anyAlpha;
-              }
             }
           }
           const touchIssues = [];
-          const hudRects = hudSel
-            ? [...document.querySelectorAll(hudSel)].map((el) => el.getBoundingClientRect())
-            : [];
-          let touchMatched = 0;
+          const hudEls = hudSel ? [...document.querySelectorAll(hudSel)] : [];
+          const hudMissing = Boolean(hudSel) && hudEls.length === 0;
+          const hudRects = hudEls.map((el) => el.getBoundingClientRect());
           if (touchSel) {
             const matched = document.querySelectorAll(touchSel);
-            touchMatched = matched.length;
-            if (matched.length === 0) touchIssues.push("missing-selector");
+            let visibleCount = 0;
             for (const el of matched) {
               const r = el.getBoundingClientRect();
-              if (r.width === 0 && r.height === 0) continue;
+              if (r.width === 0 || r.height === 0) continue;
+              visibleCount += 1;
               if (r.width < 44 || r.height < 44) {
                 touchIssues.push(`small:${Math.round(r.width)}x${Math.round(r.height)}`);
               }
@@ -369,6 +474,7 @@ async function main() {
                 }
               }
             }
+            if (visibleCount === 0) touchIssues.push("missing-visible-touch-target");
           }
           const smallFonts = [];
           if (fontSel) {
@@ -384,7 +490,7 @@ async function main() {
               }
             }
           }
-          return { overflowX, canvasBoxOk, canvasPainted, touchMatched, touchIssues, smallFonts };
+          return { overflowX, canvasBoxOk, hudMissing, touchIssues, smallFonts };
         },
         {
           expectedW: vp.width,
@@ -396,7 +502,7 @@ async function main() {
         }
       );
 
-      const canvasOk = !args.canvas || (metrics.canvasBoxOk && metrics.canvasPainted && canvasScreenshotBytes > 100);
+      const canvasOk = !args.canvas || (metrics.canvasBoxOk && pngCheck.painted);
       if (args.out) {
         fs.mkdirSync(args.out, { recursive: true });
         await page.screenshot({ path: path.join(args.out, `${vp.name}.png`) });
@@ -410,7 +516,9 @@ async function main() {
         clickFound,
         overflowX: metrics.overflowX,
         canvasOk,
-        canvasScreenshotBytes,
+        canvasPainted: pngCheck.painted,
+        canvasDistinctColors: pngCheck.distinctColors,
+        hudMissing: metrics.hudMissing,
         touchIssues: metrics.touchIssues,
         smallFonts: metrics.smallFonts,
         ok:
@@ -419,6 +527,7 @@ async function main() {
           clickFound &&
           !metrics.overflowX &&
           canvasOk &&
+          !metrics.hudMissing &&
           metrics.touchIssues.length === 0 &&
           metrics.smallFonts.length === 0,
       });
