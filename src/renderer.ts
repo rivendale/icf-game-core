@@ -128,7 +128,7 @@ export class AdaptiveDprController {
 
   private hasSustainedSlowLoad(avg: number): boolean {
     if (avg < this.stepDownThresholdMs) return false;
-    const minSlowFrames = Math.min(this.samples.length, Math.max(2, Math.ceil(this.samples.length / 3)));
+    const minSlowFrames = Math.min(this.samples.length, 2);
     let slowCount = 0;
     for (let i = 0; i < this.samples.length; i += 1) {
       if (this.samples[i]! >= this.stepDownThresholdMs) slowCount += 1;

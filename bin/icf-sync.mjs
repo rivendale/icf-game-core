@@ -8,7 +8,10 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
+
+const require = createRequire(import.meta.url);
 
 const ALL_CORE_FILES = [
   "index.ts",
@@ -27,50 +30,6 @@ function sha256(text) {
   return crypto.createHash("sha256").update(text, "utf8").digest("hex");
 }
 
-function stripCommentsPreservingLiterals(code) {
-  let out = "";
-  let i = 0;
-  while (i < code.length) {
-    const ch = code[i];
-    const next = code[i + 1];
-    if (ch === "'" || ch === '"' || ch === "`") {
-      const q = ch;
-      out += q;
-      i += 1;
-      while (i < code.length) {
-        const c = code[i];
-        out += c;
-        i += 1;
-        if (c === "\\") {
-          if (i < code.length) {
-            out += code[i];
-            i += 1;
-          }
-          continue;
-        }
-        if (c === q) break;
-      }
-      continue;
-    }
-    if (ch === "/" && next === "/") {
-      out += " ";
-      i += 2;
-      while (i < code.length && code[i] !== "\n") i += 1;
-      continue;
-    }
-    if (ch === "/" && next === "*") {
-      out += " ";
-      i += 2;
-      while (i < code.length && !(code[i] === "*" && code[i + 1] === "/")) i += 1;
-      i += 2;
-      continue;
-    }
-    out += ch;
-    i += 1;
-  }
-  return out;
-}
-
 function isForbiddenSpecifier(spec) {
   return (
     spec === "three" ||
@@ -81,13 +40,61 @@ function isForbiddenSpecifier(spec) {
   );
 }
 
+function unescapeStringLiteral(raw) {
+  return raw
+    .replace(/\\u\{([0-9a-fA-F]+)\}/g, (_, hex) => String.fromCodePoint(Number.parseInt(hex, 16)))
+    .replace(/\\u([0-9a-fA-F]{4})/g, (_, hex) => String.fromCharCode(Number.parseInt(hex, 16)))
+    .replace(/\\x([0-9a-fA-F]{2})/g, (_, hex) => String.fromCharCode(Number.parseInt(hex, 16)))
+    .replace(/\\(.)/g, "$1");
+}
+
+function loadTypeScript() {
+  try {
+    return require("typescript");
+  } catch {
+    return null;
+  }
+}
+
 export function hasForbiddenNoThreeImport(rawCode) {
-  const cleaned = stripCommentsPreservingLiterals(rawCode);
+  const ts = loadTypeScript();
+  if (ts) {
+    const sf = ts.createSourceFile("icf-check.ts", rawCode, ts.ScriptTarget.Latest, false);
+    let found = false;
+    const visit = (node) => {
+      if (found) return;
+      if ((ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) && node.moduleSpecifier) {
+        if (ts.isStringLiteralLike(node.moduleSpecifier) && isForbiddenSpecifier(node.moduleSpecifier.text)) {
+          found = true;
+          return;
+        }
+      } else if (ts.isCallExpression(node) && node.arguments.length >= 1) {
+        const isDynamicImport = node.expression.kind === ts.SyntaxKind.ImportKeyword;
+        const isRequire = ts.isIdentifier(node.expression) && node.expression.text === "require";
+        if (isDynamicImport || isRequire) {
+          const arg = node.arguments[0];
+          if (ts.isStringLiteralLike(arg) && isForbiddenSpecifier(arg.text)) {
+            found = true;
+            return;
+          }
+          if (ts.isTemplateExpression(arg) && isForbiddenSpecifier(arg.head.text)) {
+            found = true;
+            return;
+          }
+        }
+      }
+      ts.forEachChild(node, visit);
+    };
+    visit(sf);
+    return found;
+  }
+
+  const stripped = rawCode.replace(/\/\/[^\n]*|\/\*[\s\S]*?\*\//g, " ");
   const re =
     /(?:\bfrom\s*|\bimport\s*\(\s*|\bimport\s*|\brequire\s*\(\s*)(?:"([^"\n]+)"|'([^'\n]+)'|`([^`]+)`)/g;
   let m;
-  while ((m = re.exec(cleaned)) !== null) {
-    const spec = m[1] ?? m[2] ?? m[3] ?? "";
+  while ((m = re.exec(stripped)) !== null) {
+    const spec = unescapeStringLiteral(m[1] ?? m[2] ?? m[3] ?? "");
     if (isForbiddenSpecifier(spec)) {
       return true;
     }
@@ -330,7 +337,14 @@ function main() {
   console.log(JSON.stringify({ ok: true, outDir, noThree, synced: files }, null, 2));
 }
 
-const isCliEntry = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+const isCliEntry = (() => {
+  if (!process.argv[1]) return false;
+  try {
+    return fs.realpathSync(process.argv[1]) === fs.realpathSync(fileURLToPath(import.meta.url));
+  } catch {
+    return false;
+  }
+})();
 if (isCliEntry) {
   main();
 }

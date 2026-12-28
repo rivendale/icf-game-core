@@ -437,6 +437,7 @@ describe("@icf/game-core v0.2 extensions", () => {
       const checkFile = path.join(checkDir, "probe.ts");
       for (const badCode of [
         'import(/* @vite-ignore */ "three");\n',
+        'import "thr\\u0065e";\n',
         "import(`three/addons/${'x'}.js`);\n",
         'export * from "./toon.js";\n',
         'export * from"three/webgpu";\n',
@@ -446,10 +447,13 @@ describe("@icf/game-core v0.2 extensions", () => {
           execFileSync(process.execPath, [path.join(binDir, "icf-sync.mjs"), "--check-no-three", checkDir], { stdio: "pipe" })
         ).toThrow();
       }
-      fs.writeFileSync(checkFile, 'const s = import("threeish"); void s;\n');
+      fs.writeFileSync(checkFile, 'const doc = \'import { Scene } from "three";\'; const s = import("threeish"); void doc; void s;\n');
+      // Also invoke via a bin-style symlink to verify realpath-based isCliEntry detection runs main()
+      const symBin = path.join(tmpRoot, "icf-sync");
+      fs.symlinkSync(path.join(binDir, "icf-sync.mjs"), symBin);
       const okCheck = execFileSync(
         process.execPath,
-        [path.join(binDir, "icf-sync.mjs"), "--check-no-three", checkDir],
+        [symBin, "--check-no-three", checkDir],
         { encoding: "utf8", stdio: "pipe" }
       );
       expect(JSON.parse(okCheck).ok).toBe(true);
@@ -565,16 +569,28 @@ await import(pathToFileURL(${JSON.stringify(syncPath)}).href);`,
         ])
       ).toThrow();
 
-      // Switching from full 3D sync to --no-three cleans up stale toon.ts cleanly
+      // Switching from full 3D sync to --no-three without local edits cleans up stale toon.ts cleanly
       execFileSync(process.execPath, [path.join(binDir, "icf-sync.mjs"), proj2d]);
       expect(fs.existsSync(path.join(proj2d, "src/core/icf/toon.ts"))).toBe(true);
-      // Refusal on stale toon.ts local edit must NOT partially write renderer.ts / index.ts
+      execFileSync(process.execPath, [path.join(binDir, "icf-sync.mjs"), proj2d, "--no-three"]);
+      expect(fs.existsSync(path.join(proj2d, "src/core/icf/toon.ts"))).toBe(false);
+
+      // Re-sync 3D, edit toon.ts, and verify unforced --no-three refuses with exact message without writing renderer.ts / index.ts
+      execFileSync(process.execPath, [path.join(binDir, "icf-sync.mjs"), proj2d]);
+      expect(fs.existsSync(path.join(proj2d, "src/core/icf/toon.ts"))).toBe(true);
       fs.appendFileSync(path.join(proj2d, "src/core/icf/toon.ts"), "// edited toon\n");
       const rendBefore = fs.readFileSync(path.join(proj2d, "src/core/icf/renderer.ts"), "utf8");
       const idxBefore = fs.readFileSync(path.join(proj2d, "src/core/icf/index.ts"), "utf8");
-      expect(() =>
-        execFileSync(process.execPath, [path.join(binDir, "icf-sync.mjs"), proj2d, "--no-three"], { stdio: "pipe" })
-      ).toThrow();
+      let staleErr = "";
+      try {
+        execFileSync(process.execPath, [path.join(binDir, "icf-sync.mjs"), proj2d, "--no-three"], {
+          encoding: "utf8",
+          stdio: "pipe",
+        });
+      } catch (err) {
+        staleErr = String((err as { stderr?: unknown }).stderr ?? "");
+      }
+      expect(staleErr).toContain("Refusing to remove locally modified");
       expect(fs.existsSync(path.join(proj2d, "src/core/icf/toon.ts"))).toBe(true);
       expect(fs.readFileSync(path.join(proj2d, "src/core/icf/renderer.ts"), "utf8")).toBe(rendBefore);
       expect(fs.readFileSync(path.join(proj2d, "src/core/icf/index.ts"), "utf8")).toBe(idxBefore);
@@ -584,9 +600,16 @@ await import(pathToFileURL(${JSON.stringify(syncPath)}).href);`,
 
       // Local edit guard in icf-sync refuses silent overwrite unless --force, and --force restores clean contents
       fs.appendFileSync(path.join(proj2d, "src/core/icf/mobile.ts"), "// local edit\n");
-      expect(() =>
-        execFileSync(process.execPath, [path.join(binDir, "icf-sync.mjs"), proj2d, "--no-three"], { stdio: "pipe" })
-      ).toThrow();
+      let modErr = "";
+      try {
+        execFileSync(process.execPath, [path.join(binDir, "icf-sync.mjs"), proj2d, "--no-three"], {
+          encoding: "utf8",
+          stdio: "pipe",
+        });
+      } catch (err) {
+        modErr = String((err as { stderr?: unknown }).stderr ?? "");
+      }
+      expect(modErr).toContain("Refusing to overwrite locally modified");
       execFileSync(process.execPath, [path.join(binDir, "icf-sync.mjs"), proj2d, "--no-three", "--force"]);
       expect(fs.readFileSync(path.join(proj2d, "src/core/icf/mobile.ts"), "utf8")).not.toContain("// local edit");
     } finally {

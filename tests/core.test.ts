@@ -294,6 +294,10 @@ describe("InputController", () => {
     expect(gatedWinInput.getTouchCount()).toBe(1);
     win.emit("touchend", { target: nonEmitterCanvas, touches: { length: 1 }, targetTouches: { length: 0 } });
     expect(gatedWinInput.getTouchCount()).toBe(0);
+    // Undefined target on touchend must NOT clear touch count on a canvas-gated controller
+    win.emit("touchstart", { target: nonEmitterCanvas, touches: { length: 1 }, targetTouches: { length: 1 } });
+    win.emit("touchend", { touches: { length: 0 } });
+    expect(gatedWinInput.getTouchCount()).toBe(1);
     gatedWinInput.detach();
 
     // No-canvas window touch fallback with undefined targetTouches still uses full touches.length
@@ -423,6 +427,18 @@ describe("renderer primitives", () => {
     expect(backoffDpr.getBackoffLevel()).toBe(1);
     for (let i = 0; i < 7; i++) backoffDpr.recordFrame(16.67); // 116.69 ms < 200 ms
     expect(backoffDpr.getDpr()).toBe(1.75);
+
+    // Steady 48fps / 40fps alternating overload (3 slow frames out of 12, >= threshold avg) must step down cleanly while a single 60ms glitch does not
+    const vsyncDropDpr = new AdaptiveDprController({ devicePixelRatio: 2, trialIntervalMs: 0 });
+    for (let i = 0; i < 12; i++) {
+      vsyncDropDpr.recordFrame(i % 4 === 3 ? 33.33 : 16.67);
+    }
+    expect(vsyncDropDpr.getDpr()).toBe(1.75);
+
+    const glitchOnlyDpr = new AdaptiveDprController({ devicePixelRatio: 2, trialIntervalMs: 0 });
+    for (let i = 0; i < 11; i++) glitchOnlyDpr.recordFrame(16.67);
+    glitchOnlyDpr.recordFrame(60);
+    expect(glitchOnlyDpr.getDpr()).toBe(2.0);
   });
 
   it("disposes tracked resources safely and continues after a throwing dispose()", () => {
@@ -609,6 +625,7 @@ describe("StudioAudioEngine", () => {
     strictEngine.dispose();
     src?.onended?.(undefined as never);
     expect(mock.nodesDisconnected).toContain("source");
+    expect(mock.nodesDisconnected).toContain("gain");
     expect(mock.nodesDisconnected).toContain("panner");
     engine.dispose();
   });

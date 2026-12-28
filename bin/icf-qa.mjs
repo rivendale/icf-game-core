@@ -471,6 +471,38 @@ async function main() {
         const canvasLoc = page.locator("canvas").first();
         if (await canvasLoc.count()) {
           const isoState = await page.evaluate(() => {
+            const applyCssClipPath = (box, elRect, clipPath) => {
+              if (!clipPath || clipPath === "none") return box;
+              const insetMatch = clipPath.match(/^inset\(([^)]+)\)/);
+              if (insetMatch) {
+                const rawParts = insetMatch[1].split(/\bround\b/)[0].trim().split(/\s+/);
+                const toPx = (tok, dim) => {
+                  if (!tok) return 0;
+                  const val = Number.parseFloat(tok);
+                  if (!Number.isFinite(val)) return 0;
+                  return tok.endsWith("%") ? (val / 100) * dim : val;
+                };
+                const t = rawParts[0] ?? "0";
+                const r = rawParts[1] ?? t;
+                const b = rawParts[2] ?? t;
+                const l = rawParts[3] ?? r;
+                const cl = elRect.left + toPx(l, elRect.width);
+                const ct = elRect.top + toPx(t, elRect.height);
+                const cr = elRect.right - toPx(r, elRect.width);
+                const cb = elRect.bottom - toPx(b, elRect.height);
+                return {
+                  left: Math.max(box.left, cl),
+                  top: Math.max(box.top, ct),
+                  right: Math.min(box.right, cr),
+                  bottom: Math.min(box.bottom, cb),
+                };
+              }
+              const zeroShape = /^(?:circle|ellipse)\(\s*0(?:px|%|em|rem)?\b/i.test(clipPath);
+              if (zeroShape) {
+                return { left: box.left, top: box.top, right: box.left, bottom: box.top };
+              }
+              return { left: box.left, top: box.top, right: box.left, bottom: box.top };
+            };
             const parsePx = (v) => {
               const n = Number.parseFloat(v);
               return Number.isFinite(n) && n > 0 ? n : 0;
@@ -489,35 +521,28 @@ async function main() {
               return true;
             };
             const getCanvasClippedBox = (node) => {
-              const r = node.getBoundingClientRect();
-              let left = r.left;
-              let top = r.top;
-              let right = r.right;
-              let bottom = r.bottom;
-              const selfClip = getComputedStyle(node).clipPath;
-              if (selfClip && /inset\(\s*100%/.test(selfClip)) {
-                return { width: 0, height: 0 };
-              }
+              const nr = node.getBoundingClientRect();
+              let box = applyCssClipPath(
+                { left: nr.left, top: nr.top, right: nr.right, bottom: nr.bottom },
+                nr,
+                getComputedStyle(node).clipPath
+              );
               let cur = node.parentElement;
               while (cur && cur.nodeType === 1 && cur !== document.documentElement) {
                 const cst = getComputedStyle(cur);
-                if (cst.clipPath && /inset\(\s*100%/.test(cst.clipPath)) {
-                  return { width: 0, height: 0 };
+                const ar = cur.getBoundingClientRect();
+                box = applyCssClipPath(box, ar, cst.clipPath);
+                if (cst.overflowX !== "visible") {
+                  box.left = Math.max(box.left, ar.left + parsePx(cst.borderLeftWidth));
+                  box.right = Math.min(box.right, ar.right - parsePx(cst.borderRightWidth));
                 }
-                if (cst.overflowX !== "visible" || cst.overflowY !== "visible") {
-                  const ar = cur.getBoundingClientRect();
-                  if (cst.overflowX !== "visible") {
-                    left = Math.max(left, ar.left + parsePx(cst.borderLeftWidth));
-                    right = Math.min(right, ar.right - parsePx(cst.borderRightWidth));
-                  }
-                  if (cst.overflowY !== "visible") {
-                    top = Math.max(top, ar.top + parsePx(cst.borderTopWidth));
-                    bottom = Math.min(bottom, ar.bottom - parsePx(cst.borderBottomWidth));
-                  }
+                if (cst.overflowY !== "visible") {
+                  box.top = Math.max(box.top, ar.top + parsePx(cst.borderTopWidth));
+                  box.bottom = Math.min(box.bottom, ar.bottom - parsePx(cst.borderBottomWidth));
                 }
                 cur = cur.parentElement;
               }
-              return { width: Math.max(0, right - left), height: Math.max(0, bottom - top) };
+              return { width: Math.max(0, box.right - box.left), height: Math.max(0, box.bottom - box.top) };
             };
             const target = document.querySelector("canvas");
             if (!target) return { visible: false };
@@ -537,7 +562,6 @@ async function main() {
             while (anc && anc.nodeType === 1) {
               anc.style.setProperty("overflow", "visible", "important");
               anc.style.setProperty("border-radius", "0", "important");
-              anc.style.setProperty("clip-path", "none", "important");
               anc.style.setProperty("opacity", "1", "important");
               anc = anc.parentElement;
             }
@@ -564,7 +588,6 @@ async function main() {
             st.setProperty("outline", "none", "important");
             st.setProperty("box-shadow", "none", "important");
             st.setProperty("border-radius", "0", "important");
-            st.setProperty("clip-path", "none", "important");
             return { visible: true };
           });
           if (!isoState.visible) {
@@ -625,12 +648,37 @@ async function main() {
             }
             return true;
           };
+          const applyCssClipPath = (box, elRect, clipPath) => {
+            if (!clipPath || clipPath === "none") return box;
+            const insetMatch = clipPath.match(/^inset\(([^)]+)\)/);
+            if (insetMatch) {
+              const rawParts = insetMatch[1].split(/\bround\b/)[0].trim().split(/\s+/);
+              const toPx = (tok, dim) => {
+                if (!tok) return 0;
+                const val = Number.parseFloat(tok);
+                if (!Number.isFinite(val)) return 0;
+                return tok.endsWith("%") ? (val / 100) * dim : val;
+              };
+              const t = rawParts[0] ?? "0";
+              const r = rawParts[1] ?? t;
+              const b = rawParts[2] ?? t;
+              const l = rawParts[3] ?? r;
+              return {
+                left: Math.max(box.left, elRect.left + toPx(l, elRect.width)),
+                top: Math.max(box.top, elRect.top + toPx(t, elRect.height)),
+                right: Math.min(box.right, elRect.right - toPx(r, elRect.width)),
+                bottom: Math.min(box.bottom, elRect.bottom - toPx(b, elRect.height)),
+              };
+            }
+            return { left: box.left, top: box.top, right: box.left, bottom: box.top };
+          };
           const getVisibleClipRect = (el) => {
             const r = el.getBoundingClientRect();
-            let left = r.left;
-            let top = r.top;
-            let right = r.right;
-            let bottom = r.bottom;
+            let box = applyCssClipPath(
+              { left: r.left, top: r.top, right: r.right, bottom: r.bottom },
+              r,
+              getComputedStyle(el).clipPath
+            );
             let hasFixedAnc = false;
             const docSt = getComputedStyle(document.documentElement);
             const bodySt = document.body ? getComputedStyle(document.body) : null;
@@ -648,19 +696,20 @@ async function main() {
               if (cst.position === "fixed" || cst.position === "sticky") {
                 hasFixedAnc = true;
               }
+              const ar = cur.getBoundingClientRect();
+              box = applyCssClipPath(box, ar, cst.clipPath);
               if (
                 cur !== document.documentElement &&
                 cur !== document.body &&
                 (cst.overflowX !== "visible" || cst.overflowY !== "visible")
               ) {
-                const ar = cur.getBoundingClientRect();
                 if (cst.overflowX !== "visible") {
-                  left = Math.max(left, ar.left + parsePx(cst.borderLeftWidth));
-                  right = Math.min(right, ar.right - parsePx(cst.borderRightWidth));
+                  box.left = Math.max(box.left, ar.left + parsePx(cst.borderLeftWidth));
+                  box.right = Math.min(box.right, ar.right - parsePx(cst.borderRightWidth));
                 }
                 if (cst.overflowY !== "visible") {
-                  top = Math.max(top, ar.top + parsePx(cst.borderTopWidth));
-                  bottom = Math.min(bottom, ar.bottom - parsePx(cst.borderBottomWidth));
+                  box.top = Math.max(box.top, ar.top + parsePx(cst.borderTopWidth));
+                  box.bottom = Math.min(box.bottom, ar.bottom - parsePx(cst.borderBottomWidth));
                 }
               }
               cur = cur.parentElement;
@@ -669,15 +718,22 @@ async function main() {
             if (selfSt.position === "fixed" || selfSt.position === "sticky") {
               hasFixedAnc = true;
             }
-            if (hasFixedAnc || xClipDoc || left < 0) {
-              left = Math.max(left, 0);
-              right = Math.min(right, expectedW);
+            if (hasFixedAnc || xClipDoc || box.left < 0) {
+              box.left = Math.max(box.left, 0);
+              box.right = Math.min(box.right, expectedW);
             }
-            if (hasFixedAnc || yClipDoc || top < 0) {
-              top = Math.max(top, 0);
-              bottom = Math.min(bottom, window.innerHeight);
+            if (hasFixedAnc || yClipDoc || box.top < 0) {
+              box.top = Math.max(box.top, 0);
+              box.bottom = Math.min(box.bottom, window.innerHeight);
             }
-            return { left, top, right, bottom, width: Math.max(0, right - left), height: Math.max(0, bottom - top) };
+            return {
+              left: box.left,
+              top: box.top,
+              right: box.right,
+              bottom: box.bottom,
+              width: Math.max(0, box.right - box.left),
+              height: Math.max(0, box.bottom - box.top),
+            };
           };
           const touchIssues = [];
           const hudClippedRects = hudSel

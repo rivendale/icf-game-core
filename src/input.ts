@@ -313,7 +313,7 @@ export class InputController {
       this.touchCount = list ? list.length : 0;
       return;
     }
-    if (ev.target !== undefined && ev.target !== this.canvas) return;
+    if (ev.target !== this.canvas) return;
     if (ev.targetTouches) {
       this.touchCount = ev.targetTouches.length;
     } else {
