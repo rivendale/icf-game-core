@@ -33,7 +33,7 @@ export function updateBestRecord(
   mode: "min" | "max"
 ): { best: number | null; improved: boolean } {
   if (!Number.isFinite(candidate)) {
-    return { best: current ?? null, improved: false };
+    return { best: typeof current === "number" && Number.isFinite(current) ? current : null, improved: false };
   }
   if (current == null || !Number.isFinite(current)) {
     return { best: candidate, improved: true };

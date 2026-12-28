@@ -28,7 +28,7 @@ function sha256(text) {
 }
 
 const NO_THREE_FORBIDDEN_RE =
-  /(?:\bfrom\s+|import\s*\(?\s*|require\s*\(\s*)["'](?:three(?:\/[^"']*)?|\.\/toon(?:\.(?:js|ts))?)["']/;
+  /(?:\bfrom\s*|\bimport\s*\(?\s*|\brequire\s*\(\s*)(?:["'](?:three(?:\/[^"']*)?|\.\/toon(?:\.(?:js|ts))?)["']|`(?:three(?:\/[^`$]*)?|\.\/toon(?:\.(?:js|ts))?)`)/;
 
 function stripThreeFromRenderer(raw) {
   const target = 'import { ACESFilmicToneMapping, type ToneMapping } from "three";';
@@ -191,11 +191,9 @@ function main() {
       if (parent === cur) break;
       cur = parent;
     }
-    if (missing.length > 0) {
-      fs.mkdirSync(dirPath, { recursive: true });
-      for (let i = missing.length - 1; i >= 0; i -= 1) {
-        createdDirs.push(missing[i]);
-      }
+    for (let i = missing.length - 1; i >= 0; i -= 1) {
+      fs.mkdirSync(missing[i]);
+      createdDirs.push(missing[i]);
     }
   };
 

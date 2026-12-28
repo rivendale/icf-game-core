@@ -52,6 +52,7 @@ function makeMockAudioContext() {
   const createdSources: BufferSourceNodeLike[] = [];
   const createdGains: GainNodeLike[] = [];
   const createdLimiters: DynamicsCompressorNodeLike[] = [];
+  const createdPanners: StereoPannerNodeLike[] = [];
 
   const makeParam = (initial = 0) => ({
     value: initial,
@@ -93,11 +94,13 @@ function makeMockAudioContext() {
       return c;
     },
     createStereoPanner(): StereoPannerNodeLike {
-      return {
+      const p: StereoPannerNodeLike = {
         pan: makeParam(0),
         connect: (d) => d,
         disconnect: () => nodesDisconnected.push("panner"),
       };
+      createdPanners.push(p);
+      return p;
     },
     createBufferSource(): BufferSourceNodeLike {
       const s: BufferSourceNodeLike = {
@@ -115,7 +118,7 @@ function makeMockAudioContext() {
     },
   };
 
-  return { ctx, nodesDisconnected, createdSources, createdGains, createdLimiters };
+  return { ctx, nodesDisconnected, createdSources, createdGains, createdLimiters, createdPanners };
 }
 
 afterEach(() => {
@@ -279,6 +282,17 @@ describe("InputController", () => {
     win.emit("pointerdown", { target: {}, clientX: 15, clientY: 25, button: 0, pointerId: 3 });
     expect(input.getPointerState().down).toBe(true);
     expect(input.getPointerState().x).toBe(15);
+
+    // Non-event-target canvas object bound via constructor + window fallback still gates touch events by target
+    const nonEmitterCanvas = { id: "c" };
+    const hudBtn = { id: "hud" };
+    const gatedWinInput = new InputController({ canvas: nonEmitterCanvas });
+    gatedWinInput.attach(win, doc);
+    win.emit("touchstart", { target: hudBtn, touches: { length: 1 }, targetTouches: { length: 0 } });
+    expect(gatedWinInput.getTouchCount()).toBe(0);
+    win.emit("touchstart", { target: nonEmitterCanvas, touches: { length: 2 }, targetTouches: { length: 1 } });
+    expect(gatedWinInput.getTouchCount()).toBe(1);
+    gatedWinInput.detach();
 
     input.detach();
   });
@@ -536,6 +550,44 @@ describe("StudioAudioEngine", () => {
     });
     expect(src).not.toBeNull();
     expect(src?.playbackRate.value).toBeCloseTo(1.05, 5);
+    expect(mock.createdPanners).toHaveLength(1);
+    expect(mock.createdPanners[0]?.pan.value).toBeCloseTo(0.1, 5);
+
+    // Non-finite playBuffer options (pan: 0/0, volume: NaN) must fall back before assigning strict AudioParams
+    const strictMock = makeMockAudioContext();
+    const strictMakeParam = (init: number) => ({
+      _v: init,
+      get value() {
+        return this._v;
+      },
+      set value(v: number) {
+        if (!Number.isFinite(v)) throw new TypeError("non-finite AudioParam");
+        this._v = v;
+      },
+      setTargetAtTime(t: number) {
+        if (!Number.isFinite(t)) throw new TypeError("non-finite AudioParam");
+        this._v = t;
+      },
+    });
+    strictMock.ctx.createGain = () => ({
+      gain: strictMakeParam(1),
+      connect: (d) => d,
+      disconnect: () => {},
+    });
+    strictMock.ctx.createStereoPanner = () => ({
+      pan: strictMakeParam(0),
+      connect: (d) => d,
+      disconnect: () => {},
+    });
+    const strictEngine = new StudioAudioEngine({ contextFactory: () => strictMock.ctx });
+    await strictEngine.unlock();
+    expect(
+      strictEngine.playBuffer(
+        { duration: 0.1 },
+        { pan: 0 / 0, volume: Number.NaN, basePlaybackRate: Number.NaN, pitchJitter: Number.NaN }
+      )
+    ).not.toBeNull();
+    strictEngine.dispose();
     src?.onended?.(undefined as never);
     expect(mock.nodesDisconnected).toContain("source");
     expect(mock.nodesDisconnected).toContain("panner");

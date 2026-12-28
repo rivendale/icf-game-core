@@ -31,7 +31,7 @@ jobs:
           npm --prefix "$TMP_WORK/app3d" run build
           node bin/icf-qa.mjs --assert-no-qa-leak "$TMP_WORK/app3d/dist"
           node bin/create-icf-game.mjs "$TMP_WORK/app2d" --name app2d --mode 2d
-          if grep -rnE "from ['\"]three(/|['\"])|import\(['\"]three" "$TMP_WORK/app2d/src/core/icf/"; then
+          if grep -rnE "(\bfrom\s*|\bimport\s*\(?\s*|\brequire\s*\(\s*)['\"\`]three(/|['\"\`])" "$TMP_WORK/app2d/src/core/icf/"; then
             echo "Unexpected three import in 2D synced core" >&2
             exit 1
           fi

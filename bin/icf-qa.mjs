@@ -222,12 +222,12 @@ function inspectPngBuffer(buf) {
     for (let px = 0; px < width; px += 1) {
       const idx = px * bpp;
       const al = bpp === 4 ? curr[idx + 3] : 255;
-      if (al !== 255) continue;
+      if (al === 0) continue;
       opaquePixels += 1;
       const r = curr[idx];
       const g = curr[idx + 1];
       const bl = curr[idx + 2];
-      colors.add(`${r},${g},${bl}`);
+      colors.add(`${r},${g},${bl},${al}`);
       if (colors.size >= 8 && opaquePixels > 0) {
         return { painted: true, distinctColors: colors.size };
       }
@@ -471,14 +471,24 @@ async function main() {
         const canvasLoc = page.locator("canvas").first();
         if (await canvasLoc.count()) {
           const isoState = await page.evaluate(() => {
+            const isChainVisible = (node) => {
+              let cur = node;
+              while (cur && cur.nodeType === 1) {
+                const nst = getComputedStyle(cur);
+                if (
+                  nst.display === "none" ||
+                  nst.visibility !== "visible" ||
+                  Number.parseFloat(nst.opacity) === 0
+                ) {
+                  return false;
+                }
+                cur = cur.parentElement;
+              }
+              return true;
+            };
             const target = document.querySelector("canvas");
             if (!target) return { visible: false };
-            const cst = getComputedStyle(target);
-            const visible =
-              cst.display !== "none" &&
-              cst.visibility === "visible" &&
-              Number.parseFloat(cst.opacity) > 0;
-            if (!visible) return { visible: false };
+            if (!isChainVisible(target)) return { visible: false };
             const saved = new Map();
             for (const el of document.querySelectorAll("*")) {
               saved.set(el, el.getAttribute("style"));
@@ -486,6 +496,14 @@ async function main() {
               if (el !== target) {
                 el.style.setProperty("visibility", "hidden", "important");
               }
+            }
+            let anc = target.parentElement;
+            while (anc && anc.nodeType === 1) {
+              anc.style.setProperty("overflow", "visible", "important");
+              anc.style.setProperty("border-radius", "0", "important");
+              anc.style.setProperty("clip-path", "none", "important");
+              anc.style.setProperty("opacity", "1", "important");
+              anc = anc.parentElement;
             }
             if (!saved.has(document.documentElement)) {
               saved.set(document.documentElement, document.documentElement.getAttribute("style"));
@@ -503,12 +521,14 @@ async function main() {
             const st = target.style;
             st.setProperty("transition", "none", "important");
             st.setProperty("visibility", "visible", "important");
+            st.setProperty("opacity", "1", "important");
             st.setProperty("background", "transparent", "important");
             st.setProperty("background-image", "none", "important");
             st.setProperty("border", "none", "important");
             st.setProperty("outline", "none", "important");
             st.setProperty("box-shadow", "none", "important");
             st.setProperty("border-radius", "0", "important");
+            st.setProperty("clip-path", "none", "important");
             return { visible: true };
           });
           if (!isoState.visible) {
@@ -551,41 +571,96 @@ async function main() {
               canvasBoxOk = r.width >= 32 && r.height >= 32 && c.width >= 32 && c.height >= 32;
             }
           }
-          const touchIssues = [];
-          const hudEls = hudSel ? [...document.querySelectorAll(hudSel)] : [];
-          const hudMissing = Boolean(hudSel) && hudEls.length === 0;
-          const hudRects = hudEls.map((el) => el.getBoundingClientRect());
-          const hasFixedOrStickyAncestor = (el) => {
+          const isChainVisible = (el) => {
+            const rect = el.getBoundingClientRect();
+            if (rect.width <= 0 || rect.height <= 0) return false;
             let cur = el;
             while (cur && cur.nodeType === 1) {
-              const p = getComputedStyle(cur).position;
-              if (p === "fixed" || p === "sticky") return true;
+              const cst = getComputedStyle(cur);
+              if (
+                cst.display === "none" ||
+                cst.visibility !== "visible" ||
+                Number.parseFloat(cst.opacity) === 0
+              ) {
+                return false;
+              }
               cur = cur.parentElement;
             }
-            return false;
+            return true;
           };
+          const getVisibleClipRect = (el) => {
+            const r = el.getBoundingClientRect();
+            let left = r.left;
+            let top = r.top;
+            let right = r.right;
+            let bottom = r.bottom;
+            let clipToViewport = false;
+            const docSt = getComputedStyle(document.documentElement);
+            const bodySt = document.body ? getComputedStyle(document.body) : null;
+            if (
+              docSt.overflowX === "hidden" ||
+              docSt.overflowX === "clip" ||
+              docSt.overflowY === "hidden" ||
+              docSt.overflowY === "clip" ||
+              (bodySt &&
+                (bodySt.overflowX === "hidden" ||
+                  bodySt.overflowX === "clip" ||
+                  bodySt.overflowY === "hidden" ||
+                  bodySt.overflowY === "clip"))
+            ) {
+              clipToViewport = true;
+            }
+            let cur = el.parentElement;
+            while (cur && cur.nodeType === 1) {
+              const cst = getComputedStyle(cur);
+              if (cst.position === "fixed" || cst.position === "sticky") {
+                clipToViewport = true;
+              }
+              if (
+                cur !== document.documentElement &&
+                cur !== document.body &&
+                (cst.overflowX !== "visible" || cst.overflowY !== "visible")
+              ) {
+                const ar = cur.getBoundingClientRect();
+                if (cst.overflowX !== "visible") {
+                  left = Math.max(left, ar.left);
+                  right = Math.min(right, ar.right);
+                }
+                if (cst.overflowY !== "visible") {
+                  top = Math.max(top, ar.top);
+                  bottom = Math.min(bottom, ar.bottom);
+                }
+              }
+              cur = cur.parentElement;
+            }
+            const selfSt = getComputedStyle(el);
+            if (selfSt.position === "fixed" || selfSt.position === "sticky") {
+              clipToViewport = true;
+            }
+            if (clipToViewport || left < 0 || top < 0) {
+              left = Math.max(left, 0);
+              top = Math.max(top, 0);
+              right = Math.min(right, expectedW);
+              bottom = Math.min(bottom, window.innerHeight);
+            }
+            return { left, top, right, bottom, width: Math.max(0, right - left), height: Math.max(0, bottom - top) };
+          };
+          const touchIssues = [];
+          const hudEls = hudSel ? [...document.querySelectorAll(hudSel)].filter(isChainVisible) : [];
+          const hudMissing = Boolean(hudSel) && hudEls.length === 0;
+          const hudRects = hudEls.map((el) => el.getBoundingClientRect());
           if (touchSel) {
             const matched = document.querySelectorAll(touchSel);
             let visibleCount = 0;
             for (const el of matched) {
-              const st = getComputedStyle(el);
-              const r = el.getBoundingClientRect();
-              if (
-                r.width === 0 ||
-                r.height === 0 ||
-                st.display === "none" ||
-                st.visibility !== "visible" ||
-                Number.parseFloat(st.opacity) === 0
-              ) {
+              if (!isChainVisible(el)) {
                 continue;
               }
+              const r = el.getBoundingClientRect();
               visibleCount += 1;
-              if (hasFixedOrStickyAncestor(el)) {
-                const clipW = Math.min(expectedW, r.right) - Math.max(0, r.left);
-                const clipH = Math.min(window.innerHeight, r.bottom) - Math.max(0, r.top);
-                if (clipW < 44 || clipH < 44) {
-                  touchIssues.push("offscreen-fixed-target");
-                }
+              const clipped = getVisibleClipRect(el);
+              if (clipped.width < 44 || clipped.height < 44) {
+                touchIssues.push("offscreen-fixed-target");
               }
               if (r.width < 44 || r.height < 44) {
                 touchIssues.push(`small:${Math.round(r.width)}x${Math.round(r.height)}`);

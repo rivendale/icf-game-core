@@ -372,22 +372,33 @@ export class StudioAudioEngine {
     if (!busNode) return null;
 
     const rand = options.random ?? Math.random;
+    const rawRand = () => {
+      const r = rand();
+      return Number.isFinite(r) ? r : 0.5;
+    };
     const source = ctx.createBufferSource();
     source.buffer = buffer;
     source.loop = Boolean(options.loop);
 
-    const pitchJitter = options.pitchJitter ?? 0;
-    const baseRate = options.basePlaybackRate ?? 1;
-    const rateOffset = pitchJitter > 0 ? (rand() * 2 - 1) * pitchJitter : 0;
+    const pitchJitter =
+      options.pitchJitter !== undefined && Number.isFinite(options.pitchJitter) ? options.pitchJitter : 0;
+    const baseRate =
+      options.basePlaybackRate !== undefined && Number.isFinite(options.basePlaybackRate)
+        ? options.basePlaybackRate
+        : 1;
+    const rateOffset = pitchJitter > 0 ? (rawRand() * 2 - 1) * pitchJitter : 0;
     source.playbackRate.value = Math.max(0.25, baseRate + rateOffset);
 
     const gainNode = ctx.createGain();
-    gainNode.gain.value = Math.max(0, options.volume ?? 1);
+    const safeVolume =
+      options.volume !== undefined && Number.isFinite(options.volume) ? options.volume : 1;
+    gainNode.gain.value = Math.max(0, safeVolume);
 
     let panner: StereoPannerNodeLike | null = null;
-    const basePan = options.pan ?? 0;
-    const panJitter = options.panJitter ?? 0;
-    const panValue = Math.max(-1, Math.min(1, basePan + (panJitter > 0 ? (rand() * 2 - 1) * panJitter : 0)));
+    const basePan = options.pan !== undefined && Number.isFinite(options.pan) ? options.pan : 0;
+    const panJitter =
+      options.panJitter !== undefined && Number.isFinite(options.panJitter) ? options.panJitter : 0;
+    const panValue = Math.max(-1, Math.min(1, basePan + (panJitter > 0 ? (rawRand() * 2 - 1) * panJitter : 0)));
 
     if (ctx.createStereoPanner && (panValue !== 0 || panJitter > 0)) {
       panner = ctx.createStereoPanner();

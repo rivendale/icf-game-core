@@ -54,7 +54,7 @@ describe("@icf/game-core v0.2 extensions", () => {
 
     expect(stick.end(2)).toBe(false);
     expect(stick.end(1)).toBe(true);
-    expect(stick.getSample().active).toBe(false);
+    expect(stick.getSample()).toEqual({ active: false, x: 0, y: 0, magnitude: 0, pointerId: null });
   });
 
   it("audits >=44px touch targets and HUD panel non-overlap", () => {
@@ -139,6 +139,7 @@ describe("@icf/game-core v0.2 extensions", () => {
     expect(updateBestRecord(45, 38, "min")).toEqual({ best: 38, improved: true });
     expect(updateBestRecord(38, 42, "min")).toEqual({ best: 38, improved: false });
     expect(updateBestRecord(10, 25, "max")).toEqual({ best: 25, improved: true });
+    expect(updateBestRecord(Number.NaN, Number.NaN, "max")).toEqual({ best: null, improved: false });
 
     const throwingStore = createVersionedSaveStore({
       storageKey: "save:quota",
@@ -416,29 +417,38 @@ describe("@icf/game-core v0.2 extensions", () => {
       }
       expect(conflictErr).toContain("Specify either --url or --dist, not both");
 
-      let canvasFlagErr = "";
-      try {
-        execFileSync(
-          process.execPath,
-          [path.join(binDir, "icf-qa.mjs"), "--assert-no-qa-leak", path.join(proj2d, "dist"), "--canvas"],
-          { encoding: "utf8", stdio: "pipe" }
-        );
-      } catch (err) {
-        canvasFlagErr = String((err as { stderr?: unknown }).stderr ?? "");
+      for (const singleFlag of [["--wait-ms", "100"], ["--min-font-px", "16"], ["--canvas"]]) {
+        let errText = "";
+        try {
+          execFileSync(
+            process.execPath,
+            [path.join(binDir, "icf-qa.mjs"), "--assert-no-qa-leak", path.join(proj2d, "dist"), ...singleFlag],
+            { encoding: "utf8", stdio: "pipe" }
+          );
+        } catch (err) {
+          errText = String((err as { stderr?: unknown }).stderr ?? "");
+        }
+        expect(errText).toContain("require --url or --dist");
       }
-      expect(canvasFlagErr).toContain("require --url or --dist");
 
-      let browserFlagErr = "";
-      try {
-        execFileSync(
-          process.execPath,
-          [path.join(binDir, "icf-qa.mjs"), "--assert-no-qa-leak", path.join(proj2d, "dist"), "--wait-ms", "100", "--min-font-px", "16"],
-          { encoding: "utf8", stdio: "pipe" }
-        );
-      } catch (err) {
-        browserFlagErr = String((err as { stderr?: unknown }).stderr ?? "");
-      }
-      expect(browserFlagErr).toContain("require --url or --dist");
+      // icf-sync NO_THREE_FORBIDDEN_RE catches spacing/template/subpath Three/toon imports without matching "threeish"
+      const syncSource = fs.readFileSync(path.join(binDir, "icf-sync.mjs"), "utf8");
+      const reMatch = syncSource.match(/const NO_THREE_FORBIDDEN_RE =\s*([\s\S]*?);/);
+      expect(reMatch).not.toBeNull();
+      const forbiddenRe = eval(reMatch![1]!) as RegExp;
+      expect(forbiddenRe.test('export * from"three/webgpu";')).toBe(true);
+      expect(forbiddenRe.test("import(`three/webgpu`);")).toBe(true);
+      expect(forbiddenRe.test('import "three/webgpu";')).toBe(true);
+      expect(forbiddenRe.test('import("threeish");')).toBe(false);
+
+      // Partial directory creation inside icf-sync (e.g. ENOSPC after creating src/) leaves zero intermediate dirs when a symlink blocks outDir
+      const partialFailRoot = path.join(tmpRoot, "partial-sync-fail");
+      fs.mkdirSync(path.join(partialFailRoot, "src/core"), { recursive: true });
+      fs.symlinkSync(path.join(tmpRoot, "nowhere"), path.join(partialFailRoot, "src/core/icf"));
+      expect(() =>
+        execFileSync(process.execPath, [path.join(binDir, "icf-sync.mjs"), partialFailRoot], { stdio: "pipe" })
+      ).toThrow();
+      expect(fs.existsSync(path.join(tmpRoot, "nowhere"))).toBe(false);
 
       // create-icf-game validates explicit --name against npm naming rules (including builtins) and leaves zero partial dir on rejection
       for (const badName of ["My Game", "node_modules", "favicon.ico", "fs", "http", "demo~", "a".repeat(215)]) {
