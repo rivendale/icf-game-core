@@ -1,0 +1,53 @@
+name: CI
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "22"
+          cache: npm
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run build
+      - name: Verify consumer starter builds & tests (3D & 2D without three) have zero __qa/__GAME__ hooks in dist
+        run: |
+          TMP_WORK=$(mktemp -d)
+          node bin/create-icf-game.mjs "$TMP_WORK/app3d" --name app3d --mode 3d
+          ln -s "$PWD/node_modules" "$TMP_WORK/app3d/node_modules"
+          npm --prefix "$TMP_WORK/app3d" test
+          npm --prefix "$TMP_WORK/app3d" run build
+          node bin/icf-qa.mjs --assert-no-qa-leak "$TMP_WORK/app3d/dist"
+          node bin/create-icf-game.mjs "$TMP_WORK/app2d" --name app2d --mode 2d
+          node bin/icf-sync.mjs --check-no-three "$TMP_WORK/app2d/src/core/icf"
+          mkdir -p "$TMP_WORK/app2d/node_modules"
+          ln -s "$PWD/node_modules/.bin" "$TMP_WORK/app2d/node_modules/.bin"
+          for entry in "$PWD/node_modules"/*; do
+            base=$(basename "$entry")
+            [ "$base" = "three" ] && continue
+            if [ "$base" = "@types" ]; then
+              mkdir -p "$TMP_WORK/app2d/node_modules/@types"
+              for t in "$entry"/*; do
+                [ "$(basename "$t")" = "three" ] && continue
+                ln -s "$t" "$TMP_WORK/app2d/node_modules/@types/$(basename "$t")"
+              done
+              continue
+            fi
+            ln -s "$entry" "$TMP_WORK/app2d/node_modules/$base"
+          done
+          npm --prefix "$TMP_WORK/app2d" test
+          npm --prefix "$TMP_WORK/app2d" run build
+          node bin/icf-qa.mjs --assert-no-qa-leak "$TMP_WORK/app2d/dist"
+          rm -r "$TMP_WORK"
