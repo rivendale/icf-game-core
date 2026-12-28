@@ -38,30 +38,68 @@ function stripToonFromIndex(raw) {
   return raw.replace(/\nexport \{[^}]*\} from "\.\/toon\.js";\n/, "\n");
 }
 
+function assertNotSymlink(filePath) {
+  if (fs.existsSync(filePath) && fs.lstatSync(filePath).isSymbolicLink()) {
+    throw new Error(`Refusing symlink destination in icf-sync: ${filePath}`);
+  }
+}
+
+function assertContainedRealPath(rootReal, destPath) {
+  const rel = path.relative(rootReal, fs.realpathSync(destPath));
+  if (rel === "" || rel.startsWith("..") || path.isAbsolute(rel)) {
+    throw new Error(`Destination escapes target repository: ${destPath}`);
+  }
+}
+
 function main() {
   const args = process.argv.slice(2);
-  const tsExt = args.includes("--ts-ext");
-  const noThree = args.includes("--no-three");
-  const force = args.includes("--force");
-  const filtered = args.filter((a) => !a.startsWith("--"));
-  const targetRepo = filtered[0];
-  if (!targetRepo) {
+  let tsExt = false;
+  let noThree = false;
+  let force = false;
+  const positional = [];
+  for (const a of args) {
+    if (a === "--ts-ext") tsExt = true;
+    else if (a === "--no-three") noThree = true;
+    else if (a === "--force") force = true;
+    else if (a === "--help" || a === "-h") {
+      console.log("Usage: icf-sync <target-repo-dir> [--ts-ext] [--no-three] [--force]");
+      process.exit(0);
+    } else if (a.startsWith("-")) {
+      console.error(`Unknown flag: ${a}`);
+      process.exit(2);
+    } else {
+      positional.push(a);
+    }
+  }
+  if (positional.length !== 1 || !positional[0]) {
     console.error("Usage: icf-sync <target-repo-dir> [--ts-ext] [--no-three] [--force]");
     process.exit(2);
   }
+  const targetRepo = positional[0];
   const srcDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../src");
-  const outDir = path.resolve(targetRepo, "src/core/icf");
+  const repoAbs = path.resolve(targetRepo);
+  assertNotSymlink(repoAbs);
+  const srcSub = path.join(repoAbs, "src");
+  const coreSub = path.join(srcSub, "core");
+  const outDir = path.join(coreSub, "icf");
+  for (const d of [srcSub, coreSub, outDir]) {
+    assertNotSymlink(d);
+  }
+  fs.mkdirSync(repoAbs, { recursive: true });
+  const repoReal = fs.realpathSync(repoAbs);
   fs.mkdirSync(outDir, { recursive: true });
+  assertContainedRealPath(repoReal, outDir);
 
   const manifestPath = path.join(outDir, ".icf-manifest.json");
-  const prevManifest = fs.existsSync(manifestPath)
-    ? JSON.parse(fs.readFileSync(manifestPath, "utf8"))
-    : {};
+  assertNotSymlink(manifestPath);
+  const prevManifestRaw = fs.existsSync(manifestPath) ? fs.readFileSync(manifestPath, "utf8") : null;
+  const prevManifest = prevManifestRaw !== null ? JSON.parse(prevManifestRaw) : {};
 
   const files = noThree ? ALL_CORE_FILES.filter((f) => f !== "toon.ts") : ALL_CORE_FILES;
   const header = "// Synced from @icf/game-core via icf-sync. Do not edit manually without upstreaming.\n";
   const pendingWrites = [];
   const nextManifest = {};
+  const backups = new Map();
 
   for (const file of files) {
     let raw = fs.readFileSync(path.join(srcDir, file), "utf8");
@@ -72,8 +110,11 @@ function main() {
       : raw;
     const fullText = header + content;
     const dest = path.join(outDir, file);
-    if (!force && fs.existsSync(dest)) {
-      const existingText = fs.readFileSync(dest, "utf8");
+    assertNotSymlink(dest);
+    const exists = fs.existsSync(dest);
+    const existingText = exists ? fs.readFileSync(dest, "utf8") : null;
+    backups.set(dest, existingText);
+    if (!force && existingText !== null) {
       const recordedHash = prevManifest[file];
       const existingHash = sha256(existingText);
       if (existingText !== fullText && (!recordedHash || existingHash !== recordedHash)) {
@@ -88,9 +129,11 @@ function main() {
   }
 
   const staleToon = path.join(outDir, "toon.ts");
+  assertNotSymlink(staleToon);
   let removeStaleToon = false;
   if (noThree && fs.existsSync(staleToon)) {
     const existingToon = fs.readFileSync(staleToon, "utf8");
+    backups.set(staleToon, existingToon);
     const recordedToon = prevManifest["toon.ts"];
     if (!force && (!recordedToon || sha256(existingToon) !== recordedToon)) {
       console.error(
@@ -101,13 +144,29 @@ function main() {
     removeStaleToon = true;
   }
 
-  for (const { dest, fullText } of pendingWrites) {
-    fs.writeFileSync(dest, fullText, "utf8");
+  backups.set(manifestPath, prevManifestRaw);
+  try {
+    for (const { dest, fullText } of pendingWrites) {
+      fs.writeFileSync(dest, fullText, "utf8");
+    }
+    if (removeStaleToon) {
+      fs.unlinkSync(staleToon);
+    }
+    fs.writeFileSync(manifestPath, JSON.stringify(nextManifest, null, 2) + "\n", "utf8");
+  } catch (err) {
+    for (const [filePath, prevText] of backups.entries()) {
+      try {
+        if (prevText === null) {
+          if (fs.existsSync(filePath)) fs.unlinkSync(filePath);
+        } else {
+          fs.writeFileSync(filePath, prevText, "utf8");
+        }
+      } catch {
+        // best-effort rollback
+      }
+    }
+    throw err;
   }
-  if (removeStaleToon) {
-    fs.unlinkSync(staleToon);
-  }
-  fs.writeFileSync(manifestPath, JSON.stringify(nextManifest, null, 2) + "\n", "utf8");
   console.log(JSON.stringify({ ok: true, outDir, noThree, synced: files }, null, 2));
 }
 

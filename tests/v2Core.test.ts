@@ -7,6 +7,7 @@ import { describe, expect, it } from "vitest";
 import {
   AdaptiveDprController,
   MIN_TOUCH_TARGET_PX,
+  StudioAudioEngine,
   VirtualStickController,
   auditTouchTargets,
   buildJoinShareUrl,
@@ -147,6 +148,17 @@ describe("@icf/game-core v0.2 extensions", () => {
     expect(distanceAttenuatedGain(0, 10)).toBe(1);
     expect(distanceAttenuatedGain(10, 10)).toBe(0);
     expect(distanceAttenuatedGain(5, 10, 0.1, 1)).toBeCloseTo(0.55, 5);
+    expect(distanceAttenuatedGain(Number.POSITIVE_INFINITY, 100, 2)).toBe(1);
+    expect(distanceAttenuatedGain(100, 100, 2)).toBe(1);
+
+    // Compile-time verification that real DOM AudioContext matches public StudioAudioEngine + playProceduralTone types
+    const _verifyDomAudioTypes = (nativeCtx: AudioContext) => {
+      const engine = new StudioAudioEngine({ contextFactory: () => nativeCtx });
+      playProceduralTone(nativeCtx, { freqHz: 440 });
+      playProceduralTone(engine.getContext(), { freqHz: 520 });
+      return engine;
+    };
+    void _verifyDomAudioTypes;
 
     let started = 0;
     let disconnected = 0;
@@ -167,7 +179,7 @@ describe("@icf/game-core v0.2 extensions", () => {
             started += 1;
           },
           stop() {
-            osc.onended?.();
+            osc.onended?.(undefined as never);
           },
         };
         return osc;
@@ -245,6 +257,7 @@ describe("@icf/game-core v0.2 extensions", () => {
     expect(decoded!.players[1]!.z).toBeCloseTo(19.5, 4);
     expect(decoded!.players[1]!.yaw).toBeCloseTo(-0.75, 4);
     expect(decoded!.players[1]!.speed).toBeCloseTo(24.5, 4);
+    expect(encoded.byteLength).toBe(15 + 2 * 28);
     expect(decodeWorldSnapshot(encoded.slice(0, 5))).toBeNull();
     // Trailing garbage bytes or mismatched player count header must be rejected
     const withTrailingByte = new Uint8Array(encoded.byteLength + 1);
@@ -255,7 +268,7 @@ describe("@icf/game-core v0.2 extensions", () => {
     expect(decodeWorldSnapshot(forgedCount)).toBeNull();
   });
 
-  it("scaffolds 2D/3D projects cleanly, builds 2D without three, and enforces fail-closed QA leak checks", () => {
+  it("scaffolds 2D/3D projects cleanly, builds 2D without three, and enforces fail-closed QA leak checks", { timeout: 30000 }, () => {
     const removeDirBottomUp = (dir: string) => {
       if (!fs.existsSync(dir)) return;
       for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
@@ -283,6 +296,8 @@ describe("@icf/game-core v0.2 extensions", () => {
       ]);
       expect(fs.existsSync(path.join(proj2d, "src/core/icf/toon.ts"))).toBe(false);
       expect(fs.readFileSync(path.join(proj2d, "index.html"), "utf8")).not.toContain("<script>alert(1)</script>");
+      expect(fs.readFileSync(path.join(proj2d, "public/privacy.html"), "utf8")).not.toContain("<script>alert(1)</script>");
+      expect(fs.readFileSync(path.join(proj2d, "public/tos.html"), "utf8")).not.toContain("<script>alert(1)</script>");
       expect(fs.readFileSync(path.join(proj2d, "src/core/icf/renderer.ts"), "utf8")).not.toContain('from "three"');
 
       // Construct an isolated node_modules WITHOUT three or @types/three to prove 2D builds genuinely free of three
@@ -311,19 +326,73 @@ describe("@icf/game-core v0.2 extensions", () => {
       );
       expect(JSON.parse(cleanQa).ok).toBe(true);
 
-      // Positive leak hits for __qa* AND globalThis.__GAME__ / bracketed __GAME__ MUST exit non-zero
+      // Positive leak hits for __qa* AND globalThis.__GAME__ / bracketed __GAME__, including .cjs bundles
       for (const bad of ["window.__qaPose = () => {};\n", "globalThis.__GAME__={};\n", 'w["__GAME__"]={};\n']) {
-        const leakFile = path.join(proj2d, "dist/leaked.js");
+        const leakFile = path.join(proj2d, "dist/leaked.cjs");
         fs.writeFileSync(leakFile, bad);
         expect(() =>
           execFileSync(process.execPath, [
             path.join(binDir, "icf-qa.mjs"),
             "--assert-no-qa-leak",
             path.join(proj2d, "dist"),
-          ])
+          ], { stdio: "pipe" })
         ).toThrow();
         fs.unlinkSync(leakFile);
       }
+
+      // Symlinked directory inside scanned dist MUST fail closed (never silently skipped)
+      const extDir = path.join(tmpRoot, "ext-leak");
+      fs.mkdirSync(extDir, { recursive: true });
+      fs.writeFileSync(path.join(extDir, "secret.js"), "window.__qaPose=1;\n");
+      const symAssets = path.join(proj2d, "dist/sym-assets");
+      fs.symlinkSync(extDir, symAssets);
+      expect(() =>
+        execFileSync(process.execPath, [
+          path.join(binDir, "icf-qa.mjs"),
+          "--assert-no-qa-leak",
+          path.join(proj2d, "dist"),
+        ], { stdio: "pipe" })
+      ).toThrow();
+      fs.unlinkSync(symAssets);
+
+      // Conflicting --url/--dist OR --assert-no-qa-leak paired with browser-only flags MUST fail closed
+      expect(() =>
+        execFileSync(
+          process.execPath,
+          [path.join(binDir, "icf-qa.mjs"), "--url", "http://127.0.0.1:1/", "--dist", path.join(proj2d, "dist")],
+          { stdio: "pipe" }
+        )
+      ).toThrow();
+      expect(() =>
+        execFileSync(
+          process.execPath,
+          [path.join(binDir, "icf-qa.mjs"), "--assert-no-qa-leak", path.join(proj2d, "dist"), "--canvas"],
+          { stdio: "pipe" }
+        )
+      ).toThrow();
+
+      // create-icf-game validates explicit --name and leaves zero partial dir on rejection
+      const badPkgDir = path.join(tmpRoot, "bad-pkg");
+      expect(() =>
+        execFileSync(process.execPath, [path.join(binDir, "create-icf-game.mjs"), badPkgDir, "--name", "My Game"], {
+          stdio: "pipe",
+        })
+      ).toThrow();
+      expect(fs.existsSync(badPkgDir)).toBe(false);
+
+      // icf-sync rejects unknown flags and symlink destinations without leaving writes
+      expect(() =>
+        execFileSync(process.execPath, [path.join(binDir, "icf-sync.mjs"), proj2d, "--nothree"], { stdio: "pipe" })
+      ).toThrow();
+      const outsideDir = path.join(tmpRoot, "outside");
+      fs.mkdirSync(outsideDir, { recursive: true });
+      const symTarget = path.join(tmpRoot, "sym-proj");
+      fs.mkdirSync(path.join(symTarget, "src/core"), { recursive: true });
+      fs.symlinkSync(outsideDir, path.join(symTarget, "src/core/icf"));
+      expect(() =>
+        execFileSync(process.execPath, [path.join(binDir, "icf-sync.mjs"), symTarget], { stdio: "pipe" })
+      ).toThrow();
+      expect(fs.readdirSync(outsideDir)).toHaveLength(0);
 
       // Invalid numeric CLI flags, flag-swallowing options & missing leak directories MUST fail closed
       let minFontErr = "";

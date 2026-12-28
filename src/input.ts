@@ -297,7 +297,12 @@ export class InputController {
   };
 
   readonly handleTouchEnd = (ev: TouchEventLike): void => {
+    if (this.paused) {
+      this.touchCount = 0;
+      return;
+    }
     const onCanvas = this.canvas !== null && this.attachedCanvas === this.canvas;
+    if (onCanvas && ev.target !== undefined && ev.target !== this.canvas) return;
     const list = onCanvas ? (ev.targetTouches ?? ev.touches) : (ev.touches ?? ev.targetTouches);
     this.touchCount = list ? list.length : 0;
   };

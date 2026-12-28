@@ -4,11 +4,12 @@ export interface AudioParamLike {
   value: number;
   setValueAtTime?(value: number, startTime: number): void;
   linearRampToValueAtTime?(value: number, endTime: number): void;
+  exponentialRampToValueAtTime?(value: number, endTime: number): void;
   setTargetAtTime?(target: number, startTime: number, timeConstant: number): void;
 }
 
 export interface AudioNodeLike {
-  connect(destination: AudioNodeLike): AudioNodeLike;
+  connect(destination: any): any;
   disconnect(): void;
 }
 
@@ -29,10 +30,10 @@ export interface StereoPannerNodeLike extends AudioNodeLike {
 }
 
 export interface BufferSourceNodeLike extends AudioNodeLike {
-  buffer: unknown;
+  buffer: any;
   playbackRate: AudioParamLike;
   loop: boolean;
-  onended: (() => void) | null;
+  onended: ((ev: never) => unknown) | null;
   start(when?: number): void;
   stop(when?: number): void;
 }
@@ -49,7 +50,7 @@ export interface AudioContextLike {
   createStereoPanner?(): StereoPannerNodeLike;
   addEventListener?(type: string, listener: () => void): void;
   removeEventListener?(type: string, listener: () => void): void;
-  onstatechange?: (() => void) | null;
+  onstatechange?: ((ev: never) => unknown) | null;
 }
 
 export interface AudioEventTargetLike {
@@ -118,11 +119,19 @@ export class StudioAudioEngine {
   private unlockTarget: AudioEventTargetLike | null = null;
   private lastUnlockTarget: AudioEventTargetLike | null = null;
   private stateChangeBound = false;
-  private prevOnStateChange: (() => void) | null | undefined = undefined;
+  private prevOnStateChange: ((ev: never) => unknown) | null | undefined = undefined;
 
   constructor(options: StudioAudioEngineOptions = {}) {
     this.contextFactory = options.contextFactory ?? defaultContextFactory;
-    this.busVolumes = { ...DEFAULT_BUS_VOLUMES, ...options.busVolumes };
+    const raw = options.busVolumes ?? {};
+    const clampBus = (v: number | undefined, fallback: number): number =>
+      v !== undefined && Number.isFinite(v) ? Math.max(0, Math.min(2, v)) : fallback;
+    this.busVolumes = {
+      action: clampBus(raw.action, DEFAULT_BUS_VOLUMES.action),
+      ui: clampBus(raw.ui, DEFAULT_BUS_VOLUMES.ui),
+      ambience: clampBus(raw.ambience, DEFAULT_BUS_VOLUMES.ambience),
+      music: clampBus(raw.music, DEFAULT_BUS_VOLUMES.music),
+    };
   }
 
   isUnlocked(): boolean {
@@ -139,35 +148,47 @@ export class StudioAudioEngine {
 
   private ensureGraph(): AudioContextLike | null {
     if (this.ctx) return this.ctx;
-    const ctx = this.contextFactory();
-    if (!ctx) return null;
+    try {
+      const ctx = this.contextFactory();
+      if (!ctx) return null;
 
-    const limiter = ctx.createDynamicsCompressor();
-    limiter.threshold.value = -2;
-    limiter.knee.value = 6;
-    limiter.ratio.value = 12;
-    limiter.attack.value = 0.003;
-    limiter.release.value = 0.08;
+      const limiter = ctx.createDynamicsCompressor();
+      limiter.threshold.value = -2;
+      limiter.knee.value = 6;
+      limiter.ratio.value = 12;
+      limiter.attack.value = 0.003;
+      limiter.release.value = 0.08;
 
-    const masterGain = ctx.createGain();
-    masterGain.gain.value = this.muted ? 0 : 1;
+      const masterGain = ctx.createGain();
+      masterGain.gain.value = this.muted ? 0 : 1;
 
-    masterGain.connect(limiter);
-    limiter.connect(ctx.destination);
+      masterGain.connect(limiter);
+      limiter.connect(ctx.destination);
 
-    const busNames: AudioBus[] = ["action", "ui", "ambience", "music"];
-    for (const bus of busNames) {
-      const g = ctx.createGain();
-      g.gain.value = this.busVolumes[bus];
-      g.connect(masterGain);
-      this.buses.set(bus, g);
+      const busNames: AudioBus[] = ["action", "ui", "ambience", "music"];
+      const createdBuses = new Map<AudioBus, GainNodeLike>();
+      for (const bus of busNames) {
+        const g = ctx.createGain();
+        g.gain.value = this.busVolumes[bus];
+        g.connect(masterGain);
+        createdBuses.set(bus, g);
+      }
+
+      for (const [bus, g] of createdBuses) {
+        this.buses.set(bus, g);
+      }
+      this.ctx = ctx;
+      this.limiter = limiter;
+      this.masterGain = masterGain;
+      this.attachStateChangeListener(ctx);
+      return ctx;
+    } catch {
+      this.buses.clear();
+      this.limiter = null;
+      this.masterGain = null;
+      this.ctx = null;
+      return null;
     }
-
-    this.ctx = ctx;
-    this.limiter = limiter;
-    this.masterGain = masterGain;
-    this.attachStateChangeListener(ctx);
-    return ctx;
   }
 
   private readonly onStateChange = (): void => {
@@ -175,7 +196,7 @@ export class StudioAudioEngine {
     if (!ctx) return;
     if (ctx.state === "running") {
       this.unlocked = true;
-      this.detachUnlockListeners();
+      this.unbindActiveUnlockListeners();
     } else if (ctx.state === "closed") {
       this.unlocked = false;
       this.detachUnlockListeners();
@@ -195,8 +216,8 @@ export class StudioAudioEngine {
       this.stateChangeBound = true;
     } else if ("onstatechange" in ctx) {
       this.prevOnStateChange = ctx.onstatechange;
-      ctx.onstatechange = () => {
-        this.prevOnStateChange?.();
+      ctx.onstatechange = (ev: never) => {
+        this.prevOnStateChange?.(ev);
         this.onStateChange();
       };
       this.stateChangeBound = true;
@@ -229,22 +250,28 @@ export class StudioAudioEngine {
     }
     this.unlocked = ctx.state === "running";
     if (this.unlocked) {
-      this.detachUnlockListeners();
+      this.unbindActiveUnlockListeners();
     }
     return this.unlocked;
   }
 
   private readonly onFirstGesture = (): void => {
-    void this.unlock();
+    void this.unlock().catch(() => {});
   };
+
+  private unbindActiveUnlockListeners(): void {
+    if (!this.unlockTarget) return;
+    for (const ev of UNLOCK_EVENTS) {
+      this.unlockTarget.removeEventListener(ev, this.onFirstGesture);
+    }
+    this.unlockTarget = null;
+  }
 
   attachUnlockListeners(
     target: AudioEventTargetLike | undefined = typeof window !== "undefined" ? window : undefined
   ): void {
-    if (target) {
-      this.lastUnlockTarget = target;
-    }
-    this.detachUnlockListeners();
+    this.unbindActiveUnlockListeners();
+    this.lastUnlockTarget = target ?? null;
     if (!target || this.isUnlocked()) return;
     for (const ev of UNLOCK_EVENTS) {
       target.addEventListener(ev, this.onFirstGesture, { passive: true });
@@ -253,11 +280,8 @@ export class StudioAudioEngine {
   }
 
   detachUnlockListeners(): void {
-    if (!this.unlockTarget) return;
-    for (const ev of UNLOCK_EVENTS) {
-      this.unlockTarget.removeEventListener(ev, this.onFirstGesture);
-    }
-    this.unlockTarget = null;
+    this.unbindActiveUnlockListeners();
+    this.lastUnlockTarget = null;
   }
 
   setMuted(muted: boolean): void {

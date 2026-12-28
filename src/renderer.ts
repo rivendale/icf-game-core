@@ -30,11 +30,13 @@ export class AdaptiveDprController {
   readonly stepDownThresholdMs: number;
   readonly stepUpThresholdMs: number;
   readonly windowSize: number;
+  readonly stepUpFrames: number;
   readonly trialIntervalMs: number;
   readonly maxBackoffExponent: number;
 
   private currentDpr: number;
   private samples: number[] = [];
+  private stableFastFrames = 0;
   private inTrial = false;
   private preTrialDpr: number;
   private backoffLevel = 0;
@@ -64,7 +66,16 @@ export class AdaptiveDprController {
     this.stepDownThresholdMs = options.stepDownThresholdMs ?? this.targetFrameMs * 1.18;
     // Allow 60 Hz vsync (~16.67 ms) frames to qualify for timed trial step-ups.
     this.stepUpThresholdMs = options.stepUpThresholdMs ?? this.targetFrameMs * 1.05;
-    this.windowSize = Math.max(1, options.windowSize ?? options.stepDownFrames ?? 12);
+    const rawWindowSize = options.windowSize ?? options.stepDownFrames ?? 12;
+    this.windowSize =
+      Number.isFinite(rawWindowSize) && rawWindowSize > 0
+        ? Math.max(1, Math.floor(rawWindowSize))
+        : 12;
+    const rawStepUpFrames = options.stepUpFrames ?? this.windowSize;
+    this.stepUpFrames =
+      Number.isFinite(rawStepUpFrames) && rawStepUpFrames > 0
+        ? Math.max(1, Math.floor(rawStepUpFrames))
+        : this.windowSize;
     this.trialIntervalMs = Math.max(0, options.trialIntervalMs ?? 5000);
     this.maxBackoffExponent = Math.max(0, options.maxBackoffExponent ?? 6);
     this.trialCooldownRemainingMs = this.trialIntervalMs;
@@ -101,6 +112,7 @@ export class AdaptiveDprController {
     this.currentDpr = this.clampDpr(dpr);
     this.preTrialDpr = this.currentDpr;
     this.samples = [];
+    this.stableFastFrames = 0;
     this.inTrial = false;
     this.backoffLevel = 0;
     this.trialCooldownRemainingMs = this.trialIntervalMs;
@@ -148,6 +160,7 @@ export class AdaptiveDprController {
       const avg = this.getAverageFrameMs();
       if (this.hasSustainedSlowLoad(avg)) {
         const nextDpr = this.clampDpr(this.currentDpr - this.step);
+        this.stableFastFrames = 0;
         if (nextDpr < this.currentDpr) {
           this.currentDpr = nextDpr;
           this.trialCooldownRemainingMs = this.trialIntervalMs * 2 ** this.backoffLevel;
@@ -159,9 +172,15 @@ export class AdaptiveDprController {
 
     if (this.currentDpr < this.maxDpr) {
       this.trialCooldownRemainingMs = Math.max(0, this.trialCooldownRemainingMs - frameMs);
+      if (frameMs <= this.stepUpThresholdMs) {
+        this.stableFastFrames += 1;
+      } else {
+        this.stableFastFrames = 0;
+      }
       if (
         this.trialCooldownRemainingMs <= 0 &&
         this.samples.length >= this.windowSize &&
+        this.stableFastFrames >= this.stepUpFrames &&
         this.getAverageFrameMs() <= this.stepUpThresholdMs
       ) {
         const nextDpr = this.clampDpr(this.currentDpr + this.step);
@@ -170,8 +189,11 @@ export class AdaptiveDprController {
           this.currentDpr = nextDpr;
           this.inTrial = true;
           this.samples = [];
+          this.stableFastFrames = 0;
         }
       }
+    } else {
+      this.stableFastFrames = 0;
     }
 
     return this.currentDpr;
@@ -323,10 +345,20 @@ export function createRendererConfig(options: RendererConfigOptions = {}): Rende
   const webgpuSupported =
     typeof navigator !== "undefined" && typeof (navigator as { gpu?: unknown }).gpu !== "undefined";
   const preferWebGPU = options.preferWebGPU ?? true;
-  const maxDpr = Math.max(1, options.maxDpr ?? 2);
+  const maxDpr =
+    options.maxDpr !== undefined && Number.isFinite(options.maxDpr) && options.maxDpr > 0
+      ? Math.max(0.25, options.maxDpr)
+      : 2;
+  const fallbackDpr =
+    typeof window !== "undefined" && Number.isFinite(window.devicePixelRatio) && window.devicePixelRatio > 0
+      ? window.devicePixelRatio
+      : 1;
   const rawDpr =
-    options.devicePixelRatio ??
-    (typeof window !== "undefined" && Number.isFinite(window.devicePixelRatio) ? window.devicePixelRatio : 1);
+    options.devicePixelRatio !== undefined &&
+    Number.isFinite(options.devicePixelRatio) &&
+    options.devicePixelRatio > 0
+      ? options.devicePixelRatio
+      : fallbackDpr;
 
   return {
     preferredBackend: preferWebGPU && webgpuSupported ? "webgpu" : "webgl2",
@@ -335,7 +367,7 @@ export function createRendererConfig(options: RendererConfigOptions = {}): Rende
     powerPreference: "high-performance",
     antialias: options.antialias ?? true,
     alpha: options.alpha ?? false,
-    pixelRatio: Math.min(maxDpr, Math.max(1, rawDpr)),
+    pixelRatio: Math.min(maxDpr, Math.max(0.25, rawDpr)),
     toneMapping: ACESFilmicToneMapping,
     toneMappingExposure: options.toneMappingExposure ?? 1.0,
   };

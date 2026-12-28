@@ -24,11 +24,11 @@
     "build": "tsc --noEmit && vite build && tsc -p tsconfig.build.json"
   },
   "dependencies": {
+    "@types/three": "0.188.0",
     "three": "0.188.0"
   },
   "devDependencies": {
     "@gltf-transform/cli": "^4.5.1",
-    "@types/three": "0.188.0",
     "meshoptimizer": "^1.3.0",
     "typescript": "~5.8.0",
     "vite": "^6.2.0",

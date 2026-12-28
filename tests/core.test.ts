@@ -187,6 +187,16 @@ describe("InputController", () => {
     win.emit("keydown", { code: "Space" });
     expect(input.isActionDown("jump")).toBe(false);
 
+    // Paused touchend must keep touchCount 0 and not leave phantom touches on resume
+    input.setPaused(false);
+    canvas.emit("touchstart", { target: canvas, touches: { length: 2 }, targetTouches: { length: 2 } });
+    expect(input.getTouchCount()).toBe(2);
+    input.setPaused(true);
+    canvas.emit("touchend", { target: canvas, touches: { length: 1 }, targetTouches: { length: 1 } });
+    expect(input.getTouchCount()).toBe(0);
+    input.setPaused(false);
+    expect(input.getTouchCount()).toBe(0);
+
     input.detach();
   });
 
@@ -418,15 +428,49 @@ describe("renderer primitives", () => {
     expect(dts.every((dt) => dt <= MAX_FIXED_STEP_SEC + 1e-12)).toBe(true);
 
     const timer = new Timer();
-    const timerRes = clock.stepFromTimer(timer, () => {}, 16);
-    expect(timerRes.fixedStepSec).toBeCloseTo(MAX_FIXED_STEP_SEC, 6);
+    const firstRes = clock.stepFromTimer(timer, () => {}, 0);
+    expect(firstRes.steps).toBe(0);
+    const secondRes = clock.stepFromTimer(timer, () => {}, 25);
+    expect(secondRes.clampedDelta).toBeCloseTo(0.025, 4);
+    expect(secondRes.steps).toBe(2);
+    expect(secondRes.fixedStepSec).toBeCloseTo(MAX_FIXED_STEP_SEC, 6);
+
+    // stepUpFrames governs consecutive fast frames before probing DPR step-up, and fractional/NaN windowSize normalizes cleanly
+    const stepUpCtrl = new AdaptiveDprController({
+      devicePixelRatio: 2,
+      initialDpr: 1,
+      trialIntervalMs: 0,
+      stepUpFrames: 30,
+      windowSize: 4.7,
+    });
+    expect(stepUpCtrl.windowSize).toBe(4);
+    for (let i = 0; i < 29; i++) stepUpCtrl.recordFrame(16.67);
+    expect(stepUpCtrl.getDpr()).toBe(1);
+    expect(stepUpCtrl.recordFrame(16.67)).toBe(1.25);
+
+    const badWindowCtrl = new AdaptiveDprController({ windowSize: Number.NaN });
+    expect(badWindowCtrl.windowSize).toBe(12);
   });
 
-  it("creates WebGPU-first renderer config with WebGL2 fallback", () => {
-    const cfg = createRendererConfig({ devicePixelRatio: 3, maxDpr: 2 });
-    expect(cfg.fallbackBackend).toBe("webgl2");
-    expect(cfg.pixelRatio).toBe(2);
-    expect(["webgpu", "webgl2"]).toContain(cfg.preferredBackend);
+  it("creates WebGPU-first renderer config with WebGL2 fallback and preserves sub-1 DPR", () => {
+    const prevNav = globalThis.navigator;
+    try {
+      vi.stubGlobal("navigator", { gpu: {} });
+      const gpuCfg = createRendererConfig({ devicePixelRatio: 3, maxDpr: 2 });
+      expect(gpuCfg.preferredBackend).toBe("webgpu");
+      expect(gpuCfg.fallbackBackend).toBe("webgl2");
+      expect(gpuCfg.pixelRatio).toBe(2);
+
+      vi.stubGlobal("navigator", {});
+      const glCfg = createRendererConfig({ devicePixelRatio: 0.5 });
+      expect(glCfg.preferredBackend).toBe("webgl2");
+      expect(glCfg.pixelRatio).toBeCloseTo(0.5, 5);
+
+      const nanCfg = createRendererConfig({ devicePixelRatio: Number.NaN });
+      expect(nanCfg.pixelRatio).toBe(1);
+    } finally {
+      vi.stubGlobal("navigator", prevNav);
+    }
   });
 });
 
@@ -471,10 +515,49 @@ describe("StudioAudioEngine", () => {
     });
     expect(src).not.toBeNull();
     expect(src?.playbackRate.value).toBeCloseTo(1.05, 5);
-    src?.onended?.();
+    src?.onended?.(undefined as never);
     expect(mock.nodesDisconnected).toContain("source");
     expect(mock.nodesDisconnected).toContain("panner");
     engine.dispose();
+  });
+
+  it("clamps initial busVolumes, handles contextFactory errors, and respects detachUnlockListeners() across suspensions", async () => {
+    const mock = makeMockAudioContext();
+    const stateListeners = new Set<() => void>();
+    mock.ctx.addEventListener = (type: string, listener: () => void) => {
+      if (type === "statechange") stateListeners.add(listener);
+    };
+    mock.ctx.removeEventListener = (type: string, listener: () => void) => {
+      if (type === "statechange") stateListeners.delete(listener);
+    };
+    const target = new MockEmitter();
+    const engine = new StudioAudioEngine({
+      contextFactory: () => mock.ctx,
+      busVolumes: { music: 5, ui: -2 },
+    });
+    expect(engine.getBusVolume("music")).toBe(2);
+    expect(engine.getBusVolume("ui")).toBe(0);
+
+    engine.attachUnlockListeners(target);
+    engine.detachUnlockListeners();
+    mock.ctx.resume = async () => {
+      mock.ctx.state = "running";
+    };
+    expect(await engine.unlock()).toBe(true);
+    // Explicitly detached before suspend must stay detached when interrupted later
+    mock.ctx.state = "suspended";
+    for (const fn of stateListeners) fn();
+    for (const ev of ["pointerup", "touchend", "click", "pointerdown", "keydown"]) {
+      expect(target.listenerCount(ev)).toBe(0);
+    }
+    engine.dispose();
+
+    const failingEngine = new StudioAudioEngine({
+      contextFactory: () => {
+        throw new Error("AudioContext blocked");
+      },
+    });
+    expect(await failingEngine.unlock()).toBe(false);
   });
 
   it("drops one-shots while suspended, rejects non-running unlock states, and closes ctx on dispose()", async () => {

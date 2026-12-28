@@ -12,7 +12,7 @@ Lean shared runtime primitives, mobile/audio/MP utilities, headless QA CLI, and 
 - `mobile.ts` — `VirtualStickController` (deadzone + circular clamp + single-pointer lock), `isCoarsePointer`, `auditTouchTargets` (`>= 44px` floor + HUD non-overlap check).
 - `save.ts` — `createVersionedSaveStore` (schema migration + quota/private-mode safe `localStorage`), `updateBestRecord`.
 - `sfx.ts` — `playProceduralTone`, `playProceduralChime`, `distanceAttenuatedGain`, `isSoftwareRendererHint` (SwiftShader/llvmpipe guard).
-- `worldMp.ts` — `encodeWorldSnapshot`/`decodeWorldSnapshot` (11B header + 28B player frames), `normalizeRoomCode`/`generateRoomCode`, `parseJoinRoomFromSearch`, `buildWorldRelayWsUrl`, `computeReconnectDelayMs`.
+- `worldMp.ts` — `encodeWorldSnapshot`/`decodeWorldSnapshot` (15B header + 28B player frames), `normalizeRoomCode`/`generateRoomCode`, `parseJoinRoomFromSearch`, `buildWorldRelayWsUrl`, `computeReconnectDelayMs`.
 
 ## CLI Tools (`bin/`)
 

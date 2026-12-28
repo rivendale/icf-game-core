@@ -18,15 +18,33 @@ function escapeHtml(text) {
     .replaceAll("'", "&#39;");
 }
 
+const VALID_PKG_NAME_RE = /^(?:@[a-z0-9-~][a-z0-9-._~]*\/)?[a-z0-9-~][a-z0-9-._~]*$/;
+
+function requireValue(argv, idx, flag) {
+  const val = argv[idx];
+  if (val === undefined || val === "" || val.startsWith("--")) {
+    throw new Error(`Flag ${flag} requires a non-empty value`);
+  }
+  return val;
+}
+
 function parseArgs(argv) {
   const out = { dir: "", name: "", title: "", mode: "3d" };
+  let explicitName = false;
   for (let i = 0; i < argv.length; i += 1) {
     const a = argv[i];
-    if (a === "--name") out.name = argv[++i] ?? "";
-    else if (a === "--title") out.title = argv[++i] ?? "";
-    else if (a === "--mode") out.mode = (argv[++i] ?? "").toLowerCase();
-    else if (!a.startsWith("--") && !out.dir) out.dir = a;
-    else throw new Error(`Unknown arg: ${a}`);
+    if (a === "--name") {
+      out.name = requireValue(argv, ++i, a);
+      explicitName = true;
+    } else if (a === "--title") {
+      out.title = requireValue(argv, ++i, a);
+    } else if (a === "--mode") {
+      out.mode = requireValue(argv, ++i, a).toLowerCase();
+    } else if (!a.startsWith("-") && !out.dir) {
+      out.dir = a;
+    } else {
+      throw new Error(`Unknown arg: ${a}`);
+    }
   }
   if (!out.dir) {
     throw new Error(
@@ -36,13 +54,41 @@ function parseArgs(argv) {
   if (out.mode !== "3d" && out.mode !== "2d") {
     throw new Error(`Invalid --mode "${out.mode}": expected "3d" or "2d".`);
   }
-  if (!out.name) {
-    out.name = path.basename(path.resolve(out.dir)).toLowerCase().replace(/[^a-z0-9-]+/g, "-");
+  if (!explicitName) {
+    const derived = path
+      .basename(path.resolve(out.dir))
+      .toLowerCase()
+      .replace(/[^a-z0-9-]+/g, "-")
+      .replace(/^-+|-+$/g, "");
+    out.name = derived || "icf-game";
+  } else if (!VALID_PKG_NAME_RE.test(out.name)) {
+    throw new Error(
+      `Invalid --name "${out.name}": must be a valid lowercase npm package slug (no spaces).`
+    );
   }
   if (!out.title) {
     out.title = out.name.replace(/-/g, " ").replace(/\b\w/g, (c) => c.toUpperCase());
   }
   return out;
+}
+
+function cleanupCreated(root, existedBefore) {
+  const removeBottomUp = (dir) => {
+    if (!fs.existsSync(dir)) return;
+    for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
+      const full = path.join(dir, ent.name);
+      if (ent.isDirectory() && !ent.isSymbolicLink()) removeBottomUp(full);
+      else fs.unlinkSync(full);
+    }
+    if (dir !== root || !existedBefore) {
+      fs.rmdirSync(dir);
+    }
+  };
+  try {
+    removeBottomUp(root);
+  } catch {
+    // best-effort cleanup
+  }
 }
 
 function write(file, text) {
@@ -53,11 +99,14 @@ function write(file, text) {
 function main() {
   const cfg = parseArgs(process.argv.slice(2));
   const root = path.resolve(cfg.dir);
-  if (fs.existsSync(root) && fs.readdirSync(root).length > 0) {
+  const existedBefore = fs.existsSync(root);
+  if (existedBefore && fs.readdirSync(root).length > 0) {
     throw new Error(`Target directory is non-empty: ${root}`);
   }
   const syncBin = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "icf-sync.mjs");
   const safeTitle = escapeHtml(cfg.title);
+
+  try {
 
   const deps = cfg.mode === "3d" ? { three: "0.188.0" } : {};
   const devDeps = {
@@ -302,9 +351,13 @@ jobs:
 `
   );
 
-  const syncArgs = cfg.mode === "2d" ? [syncBin, root, "--no-three"] : [syncBin, root];
-  execFileSync(process.execPath, syncArgs, { stdio: "inherit" });
-  console.log(JSON.stringify({ ok: true, dir: root, mode: cfg.mode }));
+    const syncArgs = cfg.mode === "2d" ? [syncBin, root, "--no-three"] : [syncBin, root];
+    execFileSync(process.execPath, syncArgs, { stdio: "inherit" });
+    console.log(JSON.stringify({ ok: true, dir: root, mode: cfg.mode }));
+  } catch (err) {
+    cleanupCreated(root, existedBefore);
+    throw err;
+  }
 }
 
 main();

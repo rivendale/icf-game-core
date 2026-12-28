@@ -89,8 +89,15 @@ const QA_LEAK_RE = /__qa[A-Za-z0-9_]*|\b__GAME__\b/;
 
 function scanDirForQaLeak(dir) {
   const root = path.resolve(dir);
-  if (!fs.existsSync(root) || !fs.statSync(root).isDirectory()) {
+  if (!fs.existsSync(root)) {
     throw new Error(`QA leak scan directory does not exist: ${root}`);
+  }
+  const rootStat = fs.lstatSync(root);
+  if (rootStat.isSymbolicLink()) {
+    throw new Error(`QA leak scan directory must not be a symlink: ${root}`);
+  }
+  if (!rootStat.isDirectory()) {
+    throw new Error(`QA leak scan target is not a directory: ${root}`);
   }
   let scannedFiles = 0;
   const hits = [];
@@ -100,9 +107,12 @@ function scanDirForQaLeak(dir) {
     if (!cur) continue;
     for (const ent of fs.readdirSync(cur, { withFileTypes: true })) {
       const full = path.join(cur, ent.name);
+      if (ent.isSymbolicLink()) {
+        throw new Error(`Refusing symlink inside QA leak scan directory: ${full}`);
+      }
       if (ent.isDirectory()) {
         stack.push(full);
-      } else if (/\.(js|mjs|html)$/i.test(ent.name)) {
+      } else if (/\.(js|mjs|cjs|html)$/i.test(ent.name)) {
         scannedFiles += 1;
         const text = fs.readFileSync(full, "utf8");
         if (QA_LEAK_RE.test(text)) {
@@ -112,7 +122,7 @@ function scanDirForQaLeak(dir) {
     }
   }
   if (scannedFiles === 0) {
-    throw new Error(`QA leak scan found zero .js/.mjs/.html files in ${root}`);
+    throw new Error(`QA leak scan found zero .js/.mjs/.cjs/.html files in ${root}`);
   }
   return { hits, scannedFiles };
 }
@@ -164,7 +174,9 @@ function inspectPngBuffer(buf) {
     return { painted: false, distinctColors: 0 };
   }
   const bpp = colorType === 6 ? 4 : colorType === 2 ? 3 : 0;
-  if (!bpp) return { painted: buf.length > 200, distinctColors: buf.length > 200 ? 2 : 0 };
+  if (!bpp) {
+    throw new Error(`Unsupported PNG colorType ${colorType} (expected 2 RGB or 6 RGBA)`);
+  }
 
   const raw = zlib.inflateSync(Buffer.concat(idatChunks));
   const stride = width * bpp;
@@ -336,6 +348,25 @@ async function main() {
     console.error("Missing required target: pass --url, --dist, or --assert-no-qa-leak.");
     process.exit(1);
   }
+  if (args.url && args.dist) {
+    console.error("Specify either --url or --dist, not both.");
+    process.exit(1);
+  }
+  if (
+    !args.url &&
+    !args.dist &&
+    (args.canvas ||
+      args.touchSelector ||
+      args.hudSelector ||
+      args.minFontSelector ||
+      args.clickSelector ||
+      args.out)
+  ) {
+    console.error(
+      "Browser verification flags (--canvas, --touch-selector, --hud-selector, --min-font-selector, --click-selector, --out) require --url or --dist."
+    );
+    process.exit(1);
+  }
 
   let leakScan = { hits: [], scannedFiles: 0 };
   if (args.assertNoQaLeak) {
@@ -434,10 +465,12 @@ async function main() {
         const canvasLoc = page.locator("canvas").first();
         if (await canvasLoc.count()) {
           await page.evaluate(() => {
+            const target = document.querySelector("canvas");
+            if (target) target.setAttribute("data-icf-qa-target", "1");
             const s = document.createElement("style");
             s.id = "icf-qa-isolate";
             s.textContent =
-              "* { visibility: hidden !important; } html, body { background: transparent !important; } canvas { visibility: visible !important; }";
+              '* { visibility: hidden !important; } html, body { background: transparent !important; background-image: none !important; } canvas[data-icf-qa-target="1"] { visibility: visible !important; background: transparent !important; background-image: none !important; border: none !important; outline: none !important; box-shadow: none !important; border-radius: 0 !important; }';
             document.head.appendChild(s);
           });
           let shot;
@@ -446,6 +479,7 @@ async function main() {
           } finally {
             await page.evaluate(() => {
               document.getElementById("icf-qa-isolate")?.remove();
+              document.querySelector('[data-icf-qa-target="1"]')?.removeAttribute("data-icf-qa-target");
             });
           }
           const parsed = inspectPngBuffer(shot);
