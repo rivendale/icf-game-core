@@ -237,6 +237,41 @@ describe("InputController", () => {
     input.detach();
   });
 
+  it("clears held keys on Meta keyup, normalizes setCanvas(undefined), and scopes touches when canvas is passed to attach()", () => {
+    const win = new MockEmitter();
+    const doc = Object.assign(new MockEmitter(), { hidden: false });
+    const canvas1 = new MockEmitter();
+    const canvas2 = new MockEmitter();
+
+    const input = new InputController({
+      bindings: { forward: "KeyW", jump: "Space" },
+    });
+    input.attach(win, doc, canvas2);
+
+    // Passing canvas only to attach() still scopes touchstart to targetTouches
+    canvas2.emit("touchstart", { target: canvas2, touches: { length: 3 }, targetTouches: { length: 1 } });
+    expect(input.getTouchCount()).toBe(1);
+    canvas2.emit("touchend", { target: canvas2, touches: { length: 2 }, targetTouches: { length: 0 } });
+    expect(input.getTouchCount()).toBe(0);
+
+    // macOS Meta sticky key: MetaLeft keyup clears other held keys that missed keyup
+    win.emit("keydown", { code: "KeyW" });
+    expect(input.isActionDown("forward")).toBe(true);
+    win.emit("keyup", { code: "MetaLeft" });
+    expect(input.isActionDown("forward")).toBe(false);
+
+    // setCanvas(undefined) unbinds previous canvas and allows window pointerdown without non-null target guard
+    input.setCanvas(canvas1);
+    expect(canvas1.listenerCount("pointerdown")).toBe(1);
+    input.setCanvas(undefined);
+    expect(canvas1.listenerCount("pointerdown")).toBe(0);
+    win.emit("pointerdown", { target: {}, clientX: 15, clientY: 25, button: 0, pointerId: 3 });
+    expect(input.getPointerState().down).toBe(true);
+    expect(input.getPointerState().x).toBe(15);
+
+    input.detach();
+  });
+
   it("performs swap-safe key remapping without colliding or dropping bindings", () => {
     const input = new InputController({
       bindings: { forward: "KeyW", boost: "ShiftLeft" },

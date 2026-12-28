@@ -1,6 +1,7 @@
 export type SynthWaveform = "sine" | "triangle" | "square" | "sawtooth";
 
-const SOFTWARE_RENDERER_RE = /swiftshader|llvmpipe|software|mesa\s+offscreen/i;
+const SOFTWARE_RENDERER_RE =
+  /swiftshader|llvmpipe|softpipe|microsoft\s+basic\s+render\s+driver|\bwarp\b|software|mesa\s+offscreen/i;
 
 /**
  * Guard heavy synchronous GPU passes (e.g. runtime PMREM scene bakes) against

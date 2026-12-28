@@ -59,7 +59,8 @@ export function createVersionedSaveStore<T>(options: VersionedSaveOptions<T>) {
         return parsed.data;
       }
       if (options.migrate && typeof parsed.v === "number") {
-        return options.migrate(parsed.data ?? parsed, parsed.v);
+        const payload = "data" in parsed && parsed.data !== undefined ? parsed.data : parsed;
+        return options.migrate(payload, parsed.v);
       }
       return options.defaultData();
     } catch {

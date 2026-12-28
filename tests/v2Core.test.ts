@@ -99,6 +99,22 @@ describe("@icf/game-core v0.2 extensions", () => {
     expect(store.load()).toEqual({ best: 38 });
     expect(store.clear()).toBe(true);
 
+    // Stored `data: null` migrates `null` directly instead of wrapping `{ v, data, updatedAt }`
+    mem.set("save:nullv", JSON.stringify({ v: 1, data: null, updatedAt: 1 }));
+    let migratedInput: unknown = "unset";
+    const nullMigrateStore = createVersionedSaveStore({
+      storageKey: "save:nullv",
+      version: 2,
+      defaultData: () => ({ best: 0 }),
+      migrate: (raw) => {
+        migratedInput = raw;
+        return { best: raw === null ? -1 : 99 };
+      },
+      storage,
+    });
+    expect(nullMigrateStore.load()).toEqual({ best: -1 });
+    expect(migratedInput).toBeNull();
+
     expect(updateBestRecord(45, 38, "min")).toEqual({ best: 38, improved: true });
     expect(updateBestRecord(38, 42, "min")).toEqual({ best: 38, improved: false });
     expect(updateBestRecord(10, 25, "max")).toEqual({ best: 25, improved: true });
@@ -123,6 +139,9 @@ describe("@icf/game-core v0.2 extensions", () => {
   it("detects CPU software renderers, calculates distance gain, and schedules procedural chimes cleanly", () => {
     expect(isSoftwareRendererHint("ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device))")).toBe(true);
     expect(isSoftwareRendererHint("llvmpipe (LLVM 15.0.7, 256 bits)")).toBe(true);
+    expect(isSoftwareRendererHint("softpipe")).toBe(true);
+    expect(isSoftwareRendererHint("ANGLE (Microsoft, Microsoft Basic Render Driver Direct3D11 vs_5_0 ps_5_0)")).toBe(true);
+    expect(isSoftwareRendererHint("Microsoft Direct3D12 (WARP)")).toBe(true);
     expect(isSoftwareRendererHint("AMD Radeon RX 6700 XT")).toBe(false);
 
     expect(distanceAttenuatedGain(0, 10)).toBe(1);
@@ -227,6 +246,13 @@ describe("@icf/game-core v0.2 extensions", () => {
     expect(decoded!.players[1]!.yaw).toBeCloseTo(-0.75, 4);
     expect(decoded!.players[1]!.speed).toBeCloseTo(24.5, 4);
     expect(decodeWorldSnapshot(encoded.slice(0, 5))).toBeNull();
+    // Trailing garbage bytes or mismatched player count header must be rejected
+    const withTrailingByte = new Uint8Array(encoded.byteLength + 1);
+    withTrailingByte.set(encoded, 0);
+    expect(decodeWorldSnapshot(withTrailingByte)).toBeNull();
+    const forgedCount = new Uint8Array(encoded);
+    forgedCount[13] = 1;
+    expect(decodeWorldSnapshot(forgedCount)).toBeNull();
   });
 
   it("scaffolds 2D/3D projects cleanly, builds 2D without three, and enforces fail-closed QA leak checks", () => {
@@ -299,18 +325,31 @@ describe("@icf/game-core v0.2 extensions", () => {
         fs.unlinkSync(leakFile);
       }
 
-      // Invalid numeric CLI flags & missing leak directories MUST fail closed
-      expect(() =>
-        execFileSync(process.execPath, [
-          path.join(binDir, "icf-qa.mjs"),
-          "--dist",
-          path.join(proj2d, "dist"),
-          "--min-font-selector",
-          "a",
-          "--min-font-px",
-          "abc",
-        ])
-      ).toThrow();
+      // Invalid numeric CLI flags, flag-swallowing options & missing leak directories MUST fail closed
+      let minFontErr = "";
+      try {
+        execFileSync(
+          process.execPath,
+          [path.join(binDir, "icf-qa.mjs"), "--dist", path.join(proj2d, "dist"), "--min-font-selector", "a", "--min-font-px", "abc"],
+          { encoding: "utf8", stdio: "pipe" }
+        );
+      } catch (err) {
+        minFontErr = String((err as { stderr?: unknown }).stderr ?? "");
+      }
+      expect(minFontErr).toContain("requires a finite positive number");
+
+      let missingValErr = "";
+      try {
+        execFileSync(
+          process.execPath,
+          [path.join(binDir, "icf-qa.mjs"), "--dist", path.join(proj2d, "dist"), "--out", "--canvas"],
+          { encoding: "utf8", stdio: "pipe" }
+        );
+      } catch (err) {
+        missingValErr = String((err as { stderr?: unknown }).stderr ?? "");
+      }
+      expect(missingValErr).toContain("requires a non-empty value");
+
       expect(() =>
         execFileSync(process.execPath, [
           path.join(binDir, "icf-qa.mjs"),
@@ -322,13 +361,22 @@ describe("@icf/game-core v0.2 extensions", () => {
       // Switching from full 3D sync to --no-three cleans up stale toon.ts cleanly
       execFileSync(process.execPath, [path.join(binDir, "icf-sync.mjs"), proj2d]);
       expect(fs.existsSync(path.join(proj2d, "src/core/icf/toon.ts"))).toBe(true);
-      execFileSync(process.execPath, [path.join(binDir, "icf-sync.mjs"), proj2d, "--no-three"]);
+      // Refusal on stale toon.ts local edit must NOT partially write renderer.ts / index.ts
+      fs.appendFileSync(path.join(proj2d, "src/core/icf/toon.ts"), "// edited toon\n");
+      const idxBefore = fs.readFileSync(path.join(proj2d, "src/core/icf/index.ts"), "utf8");
+      expect(() =>
+        execFileSync(process.execPath, [path.join(binDir, "icf-sync.mjs"), proj2d, "--no-three"], { stdio: "pipe" })
+      ).toThrow();
+      expect(fs.existsSync(path.join(proj2d, "src/core/icf/toon.ts"))).toBe(true);
+      expect(fs.readFileSync(path.join(proj2d, "src/core/icf/index.ts"), "utf8")).toBe(idxBefore);
+
+      execFileSync(process.execPath, [path.join(binDir, "icf-sync.mjs"), proj2d, "--no-three", "--force"]);
       expect(fs.existsSync(path.join(proj2d, "src/core/icf/toon.ts"))).toBe(false);
 
       // Local edit guard in icf-sync refuses silent overwrite unless --force
       fs.appendFileSync(path.join(proj2d, "src/core/icf/mobile.ts"), "// local edit\n");
       expect(() =>
-        execFileSync(process.execPath, [path.join(binDir, "icf-sync.mjs"), proj2d, "--no-three"])
+        execFileSync(process.execPath, [path.join(binDir, "icf-sync.mjs"), proj2d, "--no-three"], { stdio: "pipe" })
       ).toThrow();
       execFileSync(process.execPath, [path.join(binDir, "icf-sync.mjs"), proj2d, "--no-three", "--force"]);
     } finally {

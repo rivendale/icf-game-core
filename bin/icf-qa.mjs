@@ -15,7 +15,7 @@ const require = createRequire(import.meta.url);
 
 function requireValue(argv, idx, flag) {
   const val = argv[idx];
-  if (val === undefined || val === "") {
+  if (val === undefined || val === "" || val.startsWith("--")) {
     throw new Error(`Flag ${flag} requires a non-empty value`);
   }
   return val;
@@ -433,7 +433,21 @@ async function main() {
       if (args.canvas) {
         const canvasLoc = page.locator("canvas").first();
         if (await canvasLoc.count()) {
-          const shot = await canvasLoc.screenshot();
+          await page.evaluate(() => {
+            const s = document.createElement("style");
+            s.id = "icf-qa-isolate";
+            s.textContent =
+              "* { visibility: hidden !important; } html, body { background: transparent !important; } canvas { visibility: visible !important; }";
+            document.head.appendChild(s);
+          });
+          let shot;
+          try {
+            shot = await canvasLoc.screenshot({ omitBackground: true });
+          } finally {
+            await page.evaluate(() => {
+              document.getElementById("icf-qa-isolate")?.remove();
+            });
+          }
           const parsed = inspectPngBuffer(shot);
           pngCheck = { ...parsed, bytes: shot.byteLength };
         } else {
@@ -462,8 +476,17 @@ async function main() {
             const matched = document.querySelectorAll(touchSel);
             let visibleCount = 0;
             for (const el of matched) {
+              const st = getComputedStyle(el);
               const r = el.getBoundingClientRect();
-              if (r.width === 0 || r.height === 0) continue;
+              if (
+                r.width === 0 ||
+                r.height === 0 ||
+                st.display === "none" ||
+                st.visibility === "hidden" ||
+                Number.parseFloat(st.opacity) === 0
+              ) {
+                continue;
+              }
               visibleCount += 1;
               if (r.width < 44 || r.height < 44) {
                 touchIssues.push(`small:${Math.round(r.width)}x${Math.round(r.height)}`);

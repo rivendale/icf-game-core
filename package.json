@@ -3,9 +3,10 @@
   "version": "0.2.0",
   "type": "module",
   "private": true,
-  "description": "Lean shared runtime primitives, mobile/audio/MP utilities, QA runner, and starter CLI for ICF Games (Three.js r188 WebGPU/WebGL2 + Canvas).",
+  "description": "Lean shared runtime primitives, mobile/audio/MP utilities, QA CLI, and starter scaffolder for ICF Games (Three.js r188 WebGPU/WebGL2 + Canvas).",
   "main": "./dist/icf-game-core.js",
   "module": "./dist/icf-game-core.js",
+  "types": "./dist/index.d.ts",
   "bin": {
     "icf-qa": "./bin/icf-qa.mjs",
     "icf-sync": "./bin/icf-sync.mjs",
@@ -13,13 +14,14 @@
   },
   "exports": {
     ".": {
+      "types": "./dist/index.d.ts",
       "import": "./dist/icf-game-core.js"
     }
   },
   "scripts": {
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
-    "build": "tsc --noEmit && vite build"
+    "build": "tsc --noEmit && vite build && tsc -p tsconfig.build.json"
   },
   "dependencies": {
     "three": "0.188.0"

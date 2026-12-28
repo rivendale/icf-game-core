@@ -144,7 +144,7 @@ export function decodeWorldSnapshot(bytes: Uint8Array | ArrayBuffer): BinaryWorl
   const serverTime = view.getFloat64(5, true);
   const count = view.getUint16(13, true);
   if (!Number.isFinite(serverTime) || count > MAX_HUMANS_PER_ROOM) return null;
-  if (u8.byteLength < WORLD_SNAPSHOT_HEADER_BYTES + count * WORLD_SNAPSHOT_PLAYER_BYTES) return null;
+  if (u8.byteLength !== WORLD_SNAPSHOT_HEADER_BYTES + count * WORLD_SNAPSHOT_PLAYER_BYTES) return null;
   const players: BinaryPlayerFrame[] = [];
   for (let i = 0; i < count; i += 1) {
     const off = WORLD_SNAPSHOT_HEADER_BYTES + i * WORLD_SNAPSHOT_PLAYER_BYTES;

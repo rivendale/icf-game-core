@@ -87,10 +87,8 @@ function main() {
     nextManifest[file] = sha256(fullText);
   }
 
-  for (const { dest, fullText } of pendingWrites) {
-    fs.writeFileSync(dest, fullText, "utf8");
-  }
   const staleToon = path.join(outDir, "toon.ts");
+  let removeStaleToon = false;
   if (noThree && fs.existsSync(staleToon)) {
     const existingToon = fs.readFileSync(staleToon, "utf8");
     const recordedToon = prevManifest["toon.ts"];
@@ -100,6 +98,13 @@ function main() {
       );
       process.exit(1);
     }
+    removeStaleToon = true;
+  }
+
+  for (const { dest, fullText } of pendingWrites) {
+    fs.writeFileSync(dest, fullText, "utf8");
+  }
+  if (removeStaleToon) {
     fs.unlinkSync(staleToon);
   }
   fs.writeFileSync(manifestPath, JSON.stringify(nextManifest, null, 2) + "\n", "utf8");

@@ -111,13 +111,14 @@ export class InputController {
     this.attachedCanvas = null;
   }
 
-  setCanvas(canvas: unknown): void {
-    if (this.canvas === canvas) return;
+  setCanvas(canvas?: unknown): void {
+    const nextCanvas = canvas ?? null;
+    if (this.canvas === nextCanvas) return;
     const wasAttached =
       this.attachedWindow !== null ||
       this.attachedDocument !== null ||
       this.attachedCanvas !== null;
-    this.canvas = canvas;
+    this.canvas = nextCanvas;
     if (!wasAttached) return;
 
     this.detachCanvasListeners();
@@ -126,7 +127,7 @@ export class InputController {
     this.pointer.activePointerId = null;
     this.touchCount = 0;
 
-    const nextTarget = this.isEventSource(canvas) ? canvas : this.attachedWindow;
+    const nextTarget = this.isEventSource(nextCanvas) ? nextCanvas : this.attachedWindow;
     if (nextTarget) {
       this.attachCanvasListeners(nextTarget);
     }
@@ -236,6 +237,11 @@ export class InputController {
 
   readonly handleKeyUp = (ev: KeyEventLike): void => {
     if (!ev.code) return;
+    if (ev.code === "MetaLeft" || ev.code === "MetaRight") {
+      // macOS browsers swallow keyup events while Command/Meta is held
+      this.pressedKeys.clear();
+      return;
+    }
     this.pressedKeys.delete(ev.code);
   };
 
@@ -329,6 +335,9 @@ export class InputController {
       this.attachedDocument = targetDocument;
     }
     const pointerTarget = targetCanvas ?? targetWindow;
+    if (targetCanvas !== undefined) {
+      this.canvas = targetCanvas ?? null;
+    }
     if (pointerTarget) {
       this.attachCanvasListeners(pointerTarget);
     }

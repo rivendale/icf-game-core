@@ -196,6 +196,7 @@ if (typeof window !== "undefined") {
 }
 const timer = new Timer();
 const clock = new FrameClock();
+let prevNow = 0;
 
 window.addEventListener("resize", () => {
   renderer.setSize(window.innerWidth, window.innerHeight, false);
@@ -204,6 +205,12 @@ window.addEventListener("resize", () => {
 });
 
 function loop(now: number) {
+  const frameMs = prevNow > 0 ? Math.max(1, now - prevNow) : 16.67;
+  prevNow = now;
+  const nextDpr = dpr.recordFrame(frameMs);
+  if (Math.abs(nextDpr - renderer.getPixelRatio()) > 0.01) {
+    renderer.setPixelRatio(nextDpr);
+  }
   clock.stepFromTimer(timer, (dt) => {
     marker.rotation.y += dt * 0.6;
   }, now);
