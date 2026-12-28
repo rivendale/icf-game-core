@@ -32,6 +32,6 @@
     "meshoptimizer": "^1.3.0",
     "typescript": "~5.8.0",
     "vite": "^6.2.0",
-    "vitest": "^3.0.9"
+    "vitest": "^5.1.2"
   }
 }
