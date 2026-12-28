@@ -640,49 +640,104 @@ await import(pathToFileURL(${JSON.stringify(syncPath)}).href);`,
     });
   });
 
-  it("keeps circle/polygon clip-path targets and fixed elements inside zero-height overflow:hidden ancestors visible in icf-qa", () => {
+  it("keeps circle/polygon clip-path targets and fixed elements inside zero-height overflow:hidden ancestors visible in both icf-qa walkers", () => {
     const qaPath = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../bin/icf-qa.mjs");
     const qaSrc = fs.readFileSync(qaPath, "utf8");
-    expect(qaSrc).toContain("establishesFixedCB");
-    expect(qaSrc).toContain("circleMatch");
-    expect(qaSrc).toContain("ellipseMatch");
     const evalScript = `
       const src = ${JSON.stringify(qaSrc)};
-      const m = src.match(/const establishesFixedCB = \\(st\\) => \\{[\\s\\S]*?const getCanvasClippedBox = \\(node\\) => \\{[\\s\\S]*?return \\{ width: Math\\.max\\(0, box\\.right - box\\.left\\), height: Math\\.max\\(0, box\\.bottom - box\\.top\\) \\};\\s*\\};/);
-      if (!m) throw new Error("missing helper block");
-      const styles = new WeakMap();
-      const rects = new WeakMap();
-      const mk = (tag, st, r, parent = null) => {
-        const rect = { ...r, width: r.right - r.left, height: r.bottom - r.top };
-        const el = { tag, nodeType: 1, parentElement: parent, getBoundingClientRect: () => rect };
-        styles.set(el, st);
-        rects.set(el, rect);
-        return el;
+      const m1 = src.match(/const establishesFixedCB = \\(st\\) => \\{[\\s\\S]*?const getCanvasClippedBox = \\(node\\) => \\{[\\s\\S]*?return \\{ width: Math\\.max\\(0, box\\.right - box\\.left\\), height: Math\\.max\\(0, box\\.bottom - box\\.top\\) \\};\\s*\\};/);
+      const m2 = src.match(/\\n          const establishesFixedCB = \\(st\\) => \\{[\\s\\S]*?const getVisibleClipRect = \\(el\\) => \\{[\\s\\S]*?height: Math\\.max\\(0, box\\.bottom - box\\.top\\),\\s*\\};\\s*\\};/);
+      if (!m1 || !m2) throw new Error("missing helper block(s): m1=" + !!m1 + " m2=" + !!m2);
+      const parsePx = (v) => { const n = Number.parseFloat(v); return Number.isFinite(n) && n > 0 ? n : 0; };
+      const runSuite = (label, code, walkerName) => {
+        const styles = new WeakMap();
+        const mk = (tag, st, r, parent = null) => {
+          const rect = { ...r, width: r.right - r.left, height: r.bottom - r.top };
+          const el = { tag, nodeType: 1, parentElement: parent, getBoundingClientRect: () => rect };
+          styles.set(el, st);
+          return el;
+        };
+        const docEl = { nodeType: 1, parentElement: null, getBoundingClientRect: () => ({ left: 0, top: 0, right: 390, bottom: 844, width: 390, height: 844 }) };
+        const bodyEl = { nodeType: 1, parentElement: docEl, getBoundingClientRect: () => ({ left: 0, top: 0, right: 390, bottom: 844, width: 390, height: 844 }) };
+        styles.set(docEl, { overflowX: "visible", overflowY: "visible", clipPath: "none" });
+        styles.set(bodyEl, { overflowX: "visible", overflowY: "visible", clipPath: "none" });
+        globalThis.document = { documentElement: docEl, body: bodyEl };
+        globalThis.window = { innerHeight: 844, innerWidth: 390 };
+        globalThis.getComputedStyle = (el) => styles.get(el) || { overflowX: "visible", overflowY: "visible", clipPath: "none", position: "static" };
+        const expectedW = 390;
+        const fn = label === "canvas"
+          ? new Function("expectedW", code + "; return { " + walkerName + ", applyCssClipPath, establishesFixedCB };")
+          : new Function("parsePx", "expectedW", code + "; return { " + walkerName + ", applyCssClipPath, establishesFixedCB };");
+        const { applyCssClipPath, establishesFixedCB, [walkerName]: walk } = label === "canvas" ? fn(expectedW) : fn(parsePx, expectedW);
+        const base = { left: 10, top: 10, right: 74, bottom: 74 };
+        const baseR = { ...base, width: 64, height: 64 };
+        const nonEmptyShapes = [
+          "circle(at 20px 20px)",
+          "ellipse()",
+          "ellipse(at 50% 50%)",
+          "circle(calc(50% - 4px))",
+          "circle(50% at 50% 50%)",
+          "polygon(50% 0%, 100% 100%, 0% 100%)",
+        ].map((cp) => {
+          const b = applyCssClipPath(base, baseR, cp);
+          return b.right - b.left > 0 && b.bottom - b.top > 0;
+        });
+        const zeroShapes = ["circle(0px)", "ellipse(0px 0px)", "polygon()", 'path("")'].map((cp) => {
+          const b = applyCssClipPath(base, baseR, cp);
+          return b.right - b.left === 0 || b.bottom - b.top === 0;
+        });
+        const zeroH = mk("div", { overflowX: "hidden", overflowY: "hidden", clipPath: "none", transform: "none" }, { left: 0, top: 0, right: 390, bottom: 0 }, bodyEl);
+        const fixedEl = mk("canvas", { position: "fixed", clipPath: "none" }, { left: 0, top: 0, right: 390, bottom: 844 }, zeroH);
+        const fixedWrap = mk("div", { position: "fixed", overflowX: "visible", overflowY: "visible", clipPath: "none" }, { left: 0, top: 0, right: 390, bottom: 844 }, zeroH);
+        const staticChild = mk("button", { position: "static", clipPath: "none" }, { left: 300, top: 700, right: 364, bottom: 764 }, fixedWrap);
+        const clippedAnc = mk("div", { position: "static", overflowX: "visible", overflowY: "visible", clipPath: "inset(100%)" }, { left: 0, top: 0, right: 390, bottom: 844 }, bodyEl);
+        const fixedInClip = mk("button", { position: "fixed", clipPath: "none" }, { left: 10, top: 10, right: 74, bottom: 74 }, clippedAnc);
+        const translatedAnc = mk("div", { position: "static", overflowX: "hidden", overflowY: "hidden", translate: "10px 0", clipPath: "none" }, { left: 0, top: 0, right: 390, bottom: 0 }, bodyEl);
+        const fixedInTranslate = mk("canvas", { position: "fixed", clipPath: "none" }, { left: 0, top: 0, right: 390, bottom: 844 }, translatedAnc);
+        return {
+          label,
+          allNonEmpty: nonEmptyShapes.every(Boolean),
+          allZero: zeroShapes.every(Boolean),
+          fixedH: walk(fixedEl).height,
+          staticInFixedH: walk(staticChild).height,
+          fixedInClipH: walk(fixedInClip).height,
+          fixedInTranslateH: walk(fixedInTranslate).height,
+          translateCB: establishesFixedCB({ translate: "10px 0" }),
+          rotateCB: establishesFixedCB({ rotate: "45deg" }),
+          scaleCB: establishesFixedCB({ scale: "1.2" }),
+        };
       };
-      globalThis.document = { documentElement: { nodeType: 1 } };
-      globalThis.getComputedStyle = (el) => styles.get(el) || {};
-      const wrapper = mk("div", { overflowX: "hidden", overflowY: "hidden", clipPath: "none", transform: "none" }, { left: 0, top: 0, right: 390, bottom: 0 });
-      const fixedCanvas = mk("canvas", { position: "fixed", clipPath: "none" }, { left: 0, top: 0, right: 390, bottom: 844 }, wrapper);
-      const circleBtn = mk("button", { position: "fixed", clipPath: "circle(50% at 50% 50%)" }, { left: 300, top: 700, right: 364, bottom: 764 }, wrapper);
-      const zeroCircle = mk("button", { position: "fixed", clipPath: "circle(0px)" }, { left: 10, top: 10, right: 74, bottom: 74 }, wrapper);
-      const fn = new Function(m[0] + "; return { getCanvasClippedBox, applyCssClipPath };");
-      const { getCanvasClippedBox, applyCssClipPath } = fn();
-      const cBox = getCanvasClippedBox(fixedCanvas);
-      const bBox = getCanvasClippedBox(circleBtn);
-      const zBox = applyCssClipPath({ left: 10, top: 10, right: 74, bottom: 74 }, { left: 10, top: 10, right: 74, bottom: 74, width: 64, height: 64 }, "circle(0px)");
-      const polyBox = applyCssClipPath({ left: 10, top: 10, right: 74, bottom: 74 }, { left: 10, top: 10, right: 74, bottom: 74, width: 64, height: 64 }, "polygon(50% 0%, 100% 100%, 0% 100%)");
-      const fixedInTransform = mk("div", { overflowX: "hidden", overflowY: "hidden", transform: "translateZ(0)", clipPath: "none" }, { left: 0, top: 0, right: 390, bottom: 0 });
-      const trappedCanvas = mk("canvas", { position: "fixed", clipPath: "none" }, { left: 0, top: 0, right: 390, bottom: 844 }, fixedInTransform);
-      const tBox = getCanvasClippedBox(trappedCanvas);
-      console.log(JSON.stringify({ cBox, bBox, zW: zBox.right - zBox.left, pW: polyBox.right - polyBox.left, tBox }));
+      console.log(JSON.stringify([
+        runSuite("canvas", m1[0], "getCanvasClippedBox"),
+        runSuite("hud", m2[0], "getVisibleClipRect"),
+      ]));
     `;
     const out = execFileSync(process.execPath, ["--input-type=module", "-e", evalScript], { encoding: "utf8" });
-    expect(JSON.parse(out.trim())).toEqual({
-      cBox: { width: 390, height: 844 },
-      bBox: { width: 64, height: 64 },
-      zW: 0,
-      pW: 64,
-      tBox: { width: 390, height: 0 },
-    });
+    expect(JSON.parse(out.trim())).toEqual([
+      {
+        label: "canvas",
+        allNonEmpty: true,
+        allZero: true,
+        fixedH: 844,
+        staticInFixedH: 64,
+        fixedInClipH: 0,
+        fixedInTranslateH: 0,
+        translateCB: true,
+        rotateCB: true,
+        scaleCB: true,
+      },
+      {
+        label: "hud",
+        allNonEmpty: true,
+        allZero: true,
+        fixedH: 844,
+        staticInFixedH: 64,
+        fixedInClipH: 0,
+        fixedInTranslateH: 0,
+        translateCB: true,
+        rotateCB: true,
+        scaleCB: true,
+      },
+    ]);
   });
 });

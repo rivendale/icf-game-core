@@ -474,6 +474,9 @@ async function main() {
             const establishesFixedCB = (st) => {
               if (!st) return false;
               if (st.transform && st.transform !== "none") return true;
+              if (st.translate && st.translate !== "none") return true;
+              if (st.rotate && st.rotate !== "none") return true;
+              if (st.scale && st.scale !== "none") return true;
               if (st.perspective && st.perspective !== "none") return true;
               if (st.filter && st.filter !== "none") return true;
               if (st.backdropFilter && st.backdropFilter !== "none") return true;
@@ -509,15 +512,19 @@ async function main() {
                   bottom: Math.min(box.bottom, cb),
                 };
               }
+              if (/^(?:circle|ellipse)\(.*\b(?:calc|min|max|clamp)\(/i.test(clipPath)) {
+                return box;
+              }
               const circleMatch = clipPath.match(/^circle\(([^)]*)\)/i);
               if (circleMatch) {
                 const body = circleMatch[1].trim();
-                const [rPart, posPart] = body.split(/\s+at\s+/i);
+                const [rPart, posPart] = (" " + body).split(/\s+at\s+/i);
                 const rTok = (rPart || "").trim().toLowerCase();
                 if (!rTok || rTok === "closest-side" || rTok === "farthest-side") return box;
                 const diag = Math.hypot(elRect.width, elRect.height) / Math.SQRT2;
                 const rPx = rTok.endsWith("%") ? (Number.parseFloat(rTok) / 100) * diag : Number.parseFloat(rTok);
-                if (!Number.isFinite(rPx) || rPx <= 0) {
+                if (!Number.isFinite(rPx)) return box;
+                if (rPx <= 0) {
                   return { left: box.left, top: box.top, right: box.left, bottom: box.top };
                 }
                 const posToks = posPart ? posPart.trim().split(/\s+/) : ["50%", "50%"];
@@ -533,16 +540,17 @@ async function main() {
               const ellipseMatch = clipPath.match(/^ellipse\(([^)]*)\)/i);
               if (ellipseMatch) {
                 const body = ellipseMatch[1].trim();
-                const [rPart, posPart] = body.split(/\s+at\s+/i);
+                const [rPart, posPart] = (" " + body).split(/\s+at\s+/i);
                 const rToks = (rPart || "").trim().split(/\s+/);
                 const rxTok = (rToks[0] || "").toLowerCase();
                 const ryTok = (rToks[1] || rxTok).toLowerCase();
-                if (rxTok === "closest-side" || rxTok === "farthest-side" || ryTok === "closest-side" || ryTok === "farthest-side") {
+                if (!rxTok || rxTok === "closest-side" || rxTok === "farthest-side" || ryTok === "closest-side" || ryTok === "farthest-side") {
                   return box;
                 }
                 const rx = rxTok.endsWith("%") ? (Number.parseFloat(rxTok) / 100) * elRect.width : Number.parseFloat(rxTok);
                 const ry = ryTok.endsWith("%") ? (Number.parseFloat(ryTok) / 100) * elRect.height : Number.parseFloat(ryTok);
-                if (!Number.isFinite(rx) || !Number.isFinite(ry) || rx <= 0 || ry <= 0) {
+                if (!Number.isFinite(rx) || !Number.isFinite(ry)) return box;
+                if (rx <= 0 || ry <= 0) {
                   return { left: box.left, top: box.top, right: box.left, bottom: box.top };
                 }
                 const posToks = posPart ? posPart.trim().split(/\s+/) : ["50%", "50%"];
@@ -589,10 +597,9 @@ async function main() {
               let cur = node.parentElement;
               while (cur && cur.nodeType === 1 && cur !== document.documentElement) {
                 const cst = getComputedStyle(cur);
-                const isCB = establishesFixedCB(cst);
-                if (!isFixed || isCB) {
-                  const ar = cur.getBoundingClientRect();
-                  box = applyCssClipPath(box, ar, cst.clipPath);
+                const ar = cur.getBoundingClientRect();
+                box = applyCssClipPath(box, ar, cst.clipPath);
+                if (!isFixed || establishesFixedCB(cst)) {
                   if (cst.overflowX !== "visible") {
                     box.left = Math.max(box.left, ar.left + parsePx(cst.borderLeftWidth));
                     box.right = Math.min(box.right, ar.right - parsePx(cst.borderRightWidth));
@@ -601,9 +608,7 @@ async function main() {
                     box.top = Math.max(box.top, ar.top + parsePx(cst.borderTopWidth));
                     box.bottom = Math.min(box.bottom, ar.bottom - parsePx(cst.borderBottomWidth));
                   }
-                  if (isCB) {
-                    isFixed = cst.position === "fixed";
-                  }
+                  isFixed = cst.position === "fixed";
                 }
                 cur = cur.parentElement;
               }
@@ -716,6 +721,9 @@ async function main() {
           const establishesFixedCB = (st) => {
             if (!st) return false;
             if (st.transform && st.transform !== "none") return true;
+            if (st.translate && st.translate !== "none") return true;
+            if (st.rotate && st.rotate !== "none") return true;
+            if (st.scale && st.scale !== "none") return true;
             if (st.perspective && st.perspective !== "none") return true;
             if (st.filter && st.filter !== "none") return true;
             if (st.backdropFilter && st.backdropFilter !== "none") return true;
@@ -747,15 +755,19 @@ async function main() {
                 bottom: Math.min(box.bottom, elRect.bottom - toPx(b, elRect.height)),
               };
             }
+            if (/^(?:circle|ellipse)\(.*\b(?:calc|min|max|clamp)\(/i.test(clipPath)) {
+              return box;
+            }
             const circleMatch = clipPath.match(/^circle\(([^)]*)\)/i);
             if (circleMatch) {
               const body = circleMatch[1].trim();
-              const [rPart, posPart] = body.split(/\s+at\s+/i);
+              const [rPart, posPart] = (" " + body).split(/\s+at\s+/i);
               const rTok = (rPart || "").trim().toLowerCase();
               if (!rTok || rTok === "closest-side" || rTok === "farthest-side") return box;
               const diag = Math.hypot(elRect.width, elRect.height) / Math.SQRT2;
               const rPx = rTok.endsWith("%") ? (Number.parseFloat(rTok) / 100) * diag : Number.parseFloat(rTok);
-              if (!Number.isFinite(rPx) || rPx <= 0) {
+              if (!Number.isFinite(rPx)) return box;
+              if (rPx <= 0) {
                 return { left: box.left, top: box.top, right: box.left, bottom: box.top };
               }
               const posToks = posPart ? posPart.trim().split(/\s+/) : ["50%", "50%"];
@@ -771,16 +783,17 @@ async function main() {
             const ellipseMatch = clipPath.match(/^ellipse\(([^)]*)\)/i);
             if (ellipseMatch) {
               const body = ellipseMatch[1].trim();
-              const [rPart, posPart] = body.split(/\s+at\s+/i);
+              const [rPart, posPart] = (" " + body).split(/\s+at\s+/i);
               const rToks = (rPart || "").trim().split(/\s+/);
               const rxTok = (rToks[0] || "").toLowerCase();
               const ryTok = (rToks[1] || rxTok).toLowerCase();
-              if (rxTok === "closest-side" || rxTok === "farthest-side" || ryTok === "closest-side" || ryTok === "farthest-side") {
+              if (!rxTok || rxTok === "closest-side" || rxTok === "farthest-side" || ryTok === "closest-side" || ryTok === "farthest-side") {
                 return box;
               }
               const rx = rxTok.endsWith("%") ? (Number.parseFloat(rxTok) / 100) * elRect.width : Number.parseFloat(rxTok);
               const ry = ryTok.endsWith("%") ? (Number.parseFloat(ryTok) / 100) * elRect.height : Number.parseFloat(ryTok);
-              if (!Number.isFinite(rx) || !Number.isFinite(ry) || rx <= 0 || ry <= 0) {
+              if (!Number.isFinite(rx) || !Number.isFinite(ry)) return box;
+              if (rx <= 0 || ry <= 0) {
                 return { left: box.left, top: box.top, right: box.left, bottom: box.top };
               }
               const posToks = posPart ? posPart.trim().split(/\s+/) : ["50%", "50%"];
@@ -824,10 +837,9 @@ async function main() {
               if (cst.position === "fixed" || cst.position === "sticky") {
                 hasFixedAnc = true;
               }
-              const isCB = establishesFixedCB(cst);
-              if (!isFixed || isCB) {
-                const ar = cur.getBoundingClientRect();
-                box = applyCssClipPath(box, ar, cst.clipPath);
+              const ar = cur.getBoundingClientRect();
+              box = applyCssClipPath(box, ar, cst.clipPath);
+              if (!isFixed || establishesFixedCB(cst)) {
                 if (
                   cur !== document.documentElement &&
                   cur !== document.body &&
@@ -842,9 +854,7 @@ async function main() {
                     box.bottom = Math.min(box.bottom, ar.bottom - parsePx(cst.borderBottomWidth));
                   }
                 }
-                if (isCB) {
-                  isFixed = cst.position === "fixed";
-                }
+                isFixed = cst.position === "fixed";
               }
               cur = cur.parentElement;
             }
