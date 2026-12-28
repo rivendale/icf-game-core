@@ -84,7 +84,8 @@ export class AdaptiveDprController {
   }
 
   private clampDpr(dpr: number): number {
-    return Math.min(this.maxDpr, Math.max(this.minDpr, Math.round(dpr * 100) / 100));
+    const valid = Number.isFinite(dpr) && dpr > 0 ? dpr : this.maxDpr;
+    return Math.min(this.maxDpr, Math.max(this.minDpr, Math.round(valid * 100) / 100));
   }
 
   getDpr(): number {
@@ -347,7 +348,7 @@ export function createRendererConfig(options: RendererConfigOptions = {}): Rende
   const preferWebGPU = options.preferWebGPU ?? true;
   const maxDpr =
     options.maxDpr !== undefined && Number.isFinite(options.maxDpr) && options.maxDpr > 0
-      ? Math.max(0.25, options.maxDpr)
+      ? options.maxDpr
       : 2;
   const fallbackDpr =
     typeof window !== "undefined" && Number.isFinite(window.devicePixelRatio) && window.devicePixelRatio > 0
@@ -367,7 +368,7 @@ export function createRendererConfig(options: RendererConfigOptions = {}): Rende
     powerPreference: "high-performance",
     antialias: options.antialias ?? true,
     alpha: options.alpha ?? false,
-    pixelRatio: Math.min(maxDpr, Math.max(0.25, rawDpr)),
+    pixelRatio: Math.min(maxDpr, rawDpr),
     toneMapping: ACESFilmicToneMapping,
     toneMappingExposure: options.toneMappingExposure ?? 1.0,
   };

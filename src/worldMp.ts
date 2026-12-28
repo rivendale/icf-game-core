@@ -108,24 +108,35 @@ export interface BinaryWorldSnapshot {
   players: BinaryPlayerFrame[];
 }
 
+const F32_MAX_FINITE = 3.4e38;
+
+function sanitizeFloat32(value: number): number {
+  if (!Number.isFinite(value)) return 0;
+  const clamped = Math.max(-F32_MAX_FINITE, Math.min(F32_MAX_FINITE, value));
+  const rounded = Math.fround(clamped);
+  return Number.isFinite(rounded) ? rounded : 0;
+}
+
 /** Encode a compact binary multiplayer snapshot (15B Float64-time header + 28B/player). */
 export function encodeWorldSnapshot(snap: BinaryWorldSnapshot): Uint8Array {
-  const count = Math.min(MAX_HUMANS_PER_ROOM, snap.players.length);
+  const validPlayers = snap.players.slice(0, MAX_HUMANS_PER_ROOM);
+  const count = validPlayers.length;
+  const serverTime = Number.isFinite(snap.serverTime) ? snap.serverTime : 0;
   const buf = new ArrayBuffer(WORLD_SNAPSHOT_HEADER_BYTES + count * WORLD_SNAPSHOT_PLAYER_BYTES);
   const view = new DataView(buf);
   view.setUint8(0, 1); // version
   view.setUint32(1, snap.tick >>> 0, true);
-  view.setFloat64(5, snap.serverTime, true);
+  view.setFloat64(5, serverTime, true);
   view.setUint16(13, count, true);
   for (let i = 0; i < count; i += 1) {
-    const p = snap.players[i]!;
+    const p = validPlayers[i]!;
     const off = WORLD_SNAPSHOT_HEADER_BYTES + i * WORLD_SNAPSHOT_PLAYER_BYTES;
     view.setUint8(off + 0, p.slotId & 0xff);
-    view.setFloat32(off + 1, p.x, true);
-    view.setFloat32(off + 5, p.y, true);
-    view.setFloat32(off + 9, p.z, true);
-    view.setFloat32(off + 13, p.yaw, true);
-    view.setFloat32(off + 17, p.speed, true);
+    view.setFloat32(off + 1, sanitizeFloat32(p.x), true);
+    view.setFloat32(off + 5, sanitizeFloat32(p.y), true);
+    view.setFloat32(off + 9, sanitizeFloat32(p.z), true);
+    view.setFloat32(off + 13, sanitizeFloat32(p.yaw), true);
+    view.setFloat32(off + 17, sanitizeFloat32(p.speed), true);
     view.setUint8(off + 21, p.mode & 0xff);
     view.setUint8(off + 22, p.vehicleKind & 0xff);
     view.setUint8(off + 23, p.colorIdx & 0xff);

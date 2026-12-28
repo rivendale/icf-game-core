@@ -362,6 +362,12 @@ describe("renderer primitives", () => {
     expect(dpr1.maxDpr).toBe(1);
     expect(dpr1.getDpr()).toBe(1);
 
+    // Non-finite initialDpr and reset(NaN) fall back cleanly without poisoning getDpr()
+    const nanInitCtrl = new AdaptiveDprController({ devicePixelRatio: 2, initialDpr: Number.NaN });
+    expect(nanInitCtrl.getDpr()).toBe(2);
+    nanInitCtrl.reset(Number.NaN);
+    expect(nanInitCtrl.getDpr()).toBe(2);
+
     // Exponential backoff when trial step-ups fail
     const backoffDpr = new AdaptiveDprController({
       initialDpr: 2.0,
@@ -466,7 +472,10 @@ describe("renderer primitives", () => {
       expect(glCfg.preferredBackend).toBe("webgl2");
       expect(glCfg.pixelRatio).toBeCloseTo(0.5, 5);
 
-      const nanCfg = createRendererConfig({ devicePixelRatio: Number.NaN });
+      // WebGL2 sub-1 DPR and small explicit maxDpr preserve positive finite values without a 0.25 floor
+    const tinyCfg = createRendererConfig({ devicePixelRatio: 0.1, maxDpr: 0.1 });
+    expect(tinyCfg.pixelRatio).toBeCloseTo(0.1, 5);
+    const nanCfg = createRendererConfig({ devicePixelRatio: Number.NaN });
       expect(nanCfg.pixelRatio).toBe(1);
     } finally {
       vi.stubGlobal("navigator", prevNav);
@@ -537,6 +546,8 @@ describe("StudioAudioEngine", () => {
     });
     expect(engine.getBusVolume("music")).toBe(2);
     expect(engine.getBusVolume("ui")).toBe(0);
+    engine.setBusVolume("music", Number.NaN);
+    expect(engine.getBusVolume("music")).toBe(2);
 
     engine.attachUnlockListeners(target);
     engine.detachUnlockListeners();
@@ -558,6 +569,26 @@ describe("StudioAudioEngine", () => {
       },
     });
     expect(await failingEngine.unlock()).toBe(false);
+
+    // Partial graph failure must close created AudioContext so repeated gestures do not leak contexts
+    const leakedMock = makeMockAudioContext();
+    const leakedCloseSpy = vi.fn(async () => {
+      leakedMock.ctx.state = "closed";
+    });
+    leakedMock.ctx.close = leakedCloseSpy;
+    let gainCalls = 0;
+    leakedMock.ctx.createGain = () => {
+      gainCalls += 1;
+      if (gainCalls >= 3) throw new Error("bus allocation failed");
+      return {
+        gain: { value: 1 },
+        connect: (d) => d,
+        disconnect: () => {},
+      };
+    };
+    const partialEngine = new StudioAudioEngine({ contextFactory: () => leakedMock.ctx });
+    expect(await partialEngine.unlock()).toBe(false);
+    expect(leakedCloseSpy).toHaveBeenCalledTimes(1);
   });
 
   it("drops one-shots while suspended, rejects non-running unlock states, and closes ctx on dispose()", async () => {

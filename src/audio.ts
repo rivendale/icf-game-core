@@ -148,25 +148,28 @@ export class StudioAudioEngine {
 
   private ensureGraph(): AudioContextLike | null {
     if (this.ctx) return this.ctx;
+    let ctx: AudioContextLike | null = null;
+    let limiter: DynamicsCompressorNodeLike | null = null;
+    let masterGain: GainNodeLike | null = null;
+    const createdBuses = new Map<AudioBus, GainNodeLike>();
     try {
-      const ctx = this.contextFactory();
+      ctx = this.contextFactory();
       if (!ctx) return null;
 
-      const limiter = ctx.createDynamicsCompressor();
+      limiter = ctx.createDynamicsCompressor();
       limiter.threshold.value = -2;
       limiter.knee.value = 6;
       limiter.ratio.value = 12;
       limiter.attack.value = 0.003;
       limiter.release.value = 0.08;
 
-      const masterGain = ctx.createGain();
+      masterGain = ctx.createGain();
       masterGain.gain.value = this.muted ? 0 : 1;
 
       masterGain.connect(limiter);
       limiter.connect(ctx.destination);
 
       const busNames: AudioBus[] = ["action", "ui", "ambience", "music"];
-      const createdBuses = new Map<AudioBus, GainNodeLike>();
       for (const bus of busNames) {
         const g = ctx.createGain();
         g.gain.value = this.busVolumes[bus];
@@ -183,6 +186,33 @@ export class StudioAudioEngine {
       this.attachStateChangeListener(ctx);
       return ctx;
     } catch {
+      try {
+        limiter?.disconnect();
+      } catch {
+        // ignore
+      }
+      try {
+        masterGain?.disconnect();
+      } catch {
+        // ignore
+      }
+      for (const g of createdBuses.values()) {
+        try {
+          g.disconnect();
+        } catch {
+          // ignore
+        }
+      }
+      if (ctx && ctx.state !== "closed") {
+        try {
+          const res = ctx.close?.();
+          if (res && typeof (res as Promise<void>).catch === "function") {
+            (res as Promise<void>).catch(() => {});
+          }
+        } catch {
+          // ignore close errors on partially initialized/mock contexts
+        }
+      }
       this.buses.clear();
       this.limiter = null;
       this.masterGain = null;
@@ -292,6 +322,7 @@ export class StudioAudioEngine {
   }
 
   setBusVolume(bus: AudioBus, volume: number): void {
+    if (!Number.isFinite(volume)) return;
     const clamped = Math.max(0, Math.min(2, volume));
     this.busVolumes[bus] = clamped;
     const node = this.buses.get(bus);

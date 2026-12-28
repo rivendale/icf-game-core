@@ -28,19 +28,52 @@ function sha256(text) {
 }
 
 function stripThreeFromRenderer(raw) {
-  return raw.replace(
-    'import { ACESFilmicToneMapping, type ToneMapping } from "three";',
+  const target = 'import { ACESFilmicToneMapping, type ToneMapping } from "three";';
+  if (!raw.includes(target)) {
+    throw new Error("icf-sync: stripThreeFromRenderer failed to find Three import in renderer.ts");
+  }
+  const stripped = raw.replace(
+    target,
     "const ACESFilmicToneMapping = 4;\ntype ToneMapping = number;"
   );
+  if (/\bfrom\s+["']three["']/.test(stripped)) {
+    throw new Error("icf-sync: stripThreeFromRenderer left a residual Three import in renderer.ts");
+  }
+  return stripped;
 }
 
 function stripToonFromIndex(raw) {
-  return raw.replace(/\nexport \{[^}]*\} from "\.\/toon\.js";\n/, "\n");
+  const re = /\nexport \{[^}]*\} from "\.\/toon\.js";\n/;
+  if (!re.test(raw)) {
+    throw new Error("icf-sync: stripToonFromIndex failed to find toon export in index.ts");
+  }
+  return raw.replace(re, "\n");
 }
 
 function assertNotSymlink(filePath) {
-  if (fs.existsSync(filePath) && fs.lstatSync(filePath).isSymbolicLink()) {
-    throw new Error(`Refusing symlink destination in icf-sync: ${filePath}`);
+  try {
+    if (fs.lstatSync(filePath).isSymbolicLink()) {
+      throw new Error(`Refusing symlink destination in icf-sync: ${filePath}`);
+    }
+  } catch (err) {
+    if (err && typeof err === "object" && "code" in err && err.code === "ENOENT") {
+      return;
+    }
+    throw err;
+  }
+}
+
+function writeNoFollowUtf8(filePath, text) {
+  const flags =
+    fs.constants.O_WRONLY |
+    fs.constants.O_CREAT |
+    fs.constants.O_TRUNC |
+    (fs.constants.O_NOFOLLOW ?? 0);
+  const fd = fs.openSync(filePath, flags, 0o644);
+  try {
+    fs.writeFileSync(fd, text, "utf8");
+  } finally {
+    fs.closeSync(fd);
   }
 }
 
@@ -147,19 +180,23 @@ function main() {
   backups.set(manifestPath, prevManifestRaw);
   try {
     for (const { dest, fullText } of pendingWrites) {
-      fs.writeFileSync(dest, fullText, "utf8");
+      assertNotSymlink(dest);
+      writeNoFollowUtf8(dest, fullText);
     }
     if (removeStaleToon) {
+      assertNotSymlink(staleToon);
       fs.unlinkSync(staleToon);
     }
-    fs.writeFileSync(manifestPath, JSON.stringify(nextManifest, null, 2) + "\n", "utf8");
+    assertNotSymlink(manifestPath);
+    writeNoFollowUtf8(manifestPath, JSON.stringify(nextManifest, null, 2) + "\n");
   } catch (err) {
     for (const [filePath, prevText] of backups.entries()) {
       try {
+        assertNotSymlink(filePath);
         if (prevText === null) {
           if (fs.existsSync(filePath)) fs.unlinkSync(filePath);
         } else {
-          fs.writeFileSync(filePath, prevText, "utf8");
+          writeNoFollowUtf8(filePath, prevText);
         }
       } catch {
         // best-effort rollback

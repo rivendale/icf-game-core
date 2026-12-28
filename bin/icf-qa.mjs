@@ -50,6 +50,7 @@ function parseArgs(argv) {
     minFontPx: 16,
     assertNoQaLeak: "",
     clickSelector: "",
+    hasBrowserFlag: false,
     help: false,
   };
   for (let i = 0; i < argv.length; i += 1) {
@@ -57,16 +58,32 @@ function parseArgs(argv) {
     if (k === "--help" || k === "-h") args.help = true;
     else if (k === "--url") args.url = requireValue(argv, ++i, k);
     else if (k === "--dist") args.dist = requireValue(argv, ++i, k);
-    else if (k === "--out") args.out = requireValue(argv, ++i, k);
-    else if (k === "--wait-ms") args.waitMs = requireFiniteNonNegative(requireValue(argv, ++i, k), k);
-    else if (k === "--canvas") args.canvas = true;
-    else if (k === "--touch-selector") args.touchSelector = requireValue(argv, ++i, k);
-    else if (k === "--hud-selector") args.hudSelector = requireValue(argv, ++i, k);
-    else if (k === "--min-font-selector") args.minFontSelector = requireValue(argv, ++i, k);
-    else if (k === "--min-font-px") args.minFontPx = requireFinitePositive(requireValue(argv, ++i, k), k);
-    else if (k === "--assert-no-qa-leak") args.assertNoQaLeak = requireValue(argv, ++i, k);
-    else if (k === "--click-selector") args.clickSelector = requireValue(argv, ++i, k);
-    else throw new Error(`Unknown flag: ${k}`);
+    else if (k === "--out") {
+      args.out = requireValue(argv, ++i, k);
+      args.hasBrowserFlag = true;
+    } else if (k === "--wait-ms") {
+      args.waitMs = requireFiniteNonNegative(requireValue(argv, ++i, k), k);
+      args.hasBrowserFlag = true;
+    } else if (k === "--canvas") {
+      args.canvas = true;
+      args.hasBrowserFlag = true;
+    } else if (k === "--touch-selector") {
+      args.touchSelector = requireValue(argv, ++i, k);
+      args.hasBrowserFlag = true;
+    } else if (k === "--hud-selector") {
+      args.hudSelector = requireValue(argv, ++i, k);
+      args.hasBrowserFlag = true;
+    } else if (k === "--min-font-selector") {
+      args.minFontSelector = requireValue(argv, ++i, k);
+      args.hasBrowserFlag = true;
+    } else if (k === "--min-font-px") {
+      args.minFontPx = requireFinitePositive(requireValue(argv, ++i, k), k);
+      args.hasBrowserFlag = true;
+    } else if (k === "--assert-no-qa-leak") args.assertNoQaLeak = requireValue(argv, ++i, k);
+    else if (k === "--click-selector") {
+      args.clickSelector = requireValue(argv, ++i, k);
+      args.hasBrowserFlag = true;
+    } else throw new Error(`Unknown flag: ${k}`);
   }
   return args;
 }
@@ -186,8 +203,6 @@ function inspectPngBuffer(buf) {
   const curr = new Uint8Array(stride);
   const colors = new Set();
   let opaquePixels = 0;
-  const rowStep = Math.max(1, Math.floor(height / 32));
-  const colStep = Math.max(1, Math.floor(width / 32));
 
   for (let y = 0; y < height; y += 1) {
     const rowStart = y * (stride + 1);
@@ -204,18 +219,16 @@ function inspectPngBuffer(buf) {
       else if (filter === 4) curr[x] = (val + paethPredictor(a, b, c)) & 0xff;
       else return { painted: false, distinctColors: 0 };
     }
-    if (y % rowStep === 0) {
-      for (let px = 0; px < width; px += colStep) {
-        const idx = px * bpp;
-        const r = curr[idx];
-        const g = curr[idx + 1];
-        const bl = curr[idx + 2];
-        const al = bpp === 4 ? curr[idx + 3] : 255;
-        if (al > 0) opaquePixels += 1;
-        colors.add(`${r},${g},${bl},${al}`);
-        if (colors.size >= 8 && opaquePixels > 0) {
-          return { painted: true, distinctColors: colors.size };
-        }
+    for (let px = 0; px < width; px += 1) {
+      const idx = px * bpp;
+      const r = curr[idx];
+      const g = curr[idx + 1];
+      const bl = curr[idx + 2];
+      const al = bpp === 4 ? curr[idx + 3] : 255;
+      if (al > 0) opaquePixels += 1;
+      colors.add(`${r},${g},${bl},${al}`);
+      if (colors.size >= 8 && opaquePixels > 0) {
+        return { painted: true, distinctColors: colors.size };
       }
     }
     prev.set(curr);
@@ -352,18 +365,9 @@ async function main() {
     console.error("Specify either --url or --dist, not both.");
     process.exit(1);
   }
-  if (
-    !args.url &&
-    !args.dist &&
-    (args.canvas ||
-      args.touchSelector ||
-      args.hudSelector ||
-      args.minFontSelector ||
-      args.clickSelector ||
-      args.out)
-  ) {
+  if (!args.url && !args.dist && args.hasBrowserFlag) {
     console.error(
-      "Browser verification flags (--canvas, --touch-selector, --hud-selector, --min-font-selector, --click-selector, --out) require --url or --dist."
+      "Browser verification flags (--canvas, --wait-ms, --min-font-px, --touch-selector, --hud-selector, --min-font-selector, --click-selector, --out) require --url or --dist."
     );
     process.exit(1);
   }
@@ -466,11 +470,22 @@ async function main() {
         if (await canvasLoc.count()) {
           await page.evaluate(() => {
             const target = document.querySelector("canvas");
-            if (target) target.setAttribute("data-icf-qa-target", "1");
+            if (target) {
+              target.setAttribute("data-icf-qa-target", "1");
+              target.setAttribute("data-icf-qa-prev-style", target.getAttribute("style") ?? "");
+              const st = target.style;
+              st.setProperty("visibility", "visible", "important");
+              st.setProperty("background", "transparent", "important");
+              st.setProperty("background-image", "none", "important");
+              st.setProperty("border", "none", "important");
+              st.setProperty("outline", "none", "important");
+              st.setProperty("box-shadow", "none", "important");
+              st.setProperty("border-radius", "0", "important");
+            }
             const s = document.createElement("style");
             s.id = "icf-qa-isolate";
             s.textContent =
-              '* { visibility: hidden !important; } html, body { background: transparent !important; background-image: none !important; } canvas[data-icf-qa-target="1"] { visibility: visible !important; background: transparent !important; background-image: none !important; border: none !important; outline: none !important; box-shadow: none !important; border-radius: 0 !important; }';
+              '* { visibility: hidden !important; } html, body { background: transparent !important; background-image: none !important; } canvas[data-icf-qa-target="1"] { visibility: visible !important; }';
             document.head.appendChild(s);
           });
           let shot;
@@ -479,7 +494,14 @@ async function main() {
           } finally {
             await page.evaluate(() => {
               document.getElementById("icf-qa-isolate")?.remove();
-              document.querySelector('[data-icf-qa-target="1"]')?.removeAttribute("data-icf-qa-target");
+              const target = document.querySelector('[data-icf-qa-target="1"]');
+              if (target) {
+                const prev = target.getAttribute("data-icf-qa-prev-style");
+                if (prev) target.setAttribute("style", prev);
+                else target.removeAttribute("style");
+                target.removeAttribute("data-icf-qa-prev-style");
+                target.removeAttribute("data-icf-qa-target");
+              }
             });
           }
           const parsed = inspectPngBuffer(shot);
@@ -522,6 +544,12 @@ async function main() {
                 continue;
               }
               visibleCount += 1;
+              if (
+                (st.position === "fixed" || st.position === "sticky") &&
+                (r.right <= 0 || r.left >= expectedW || r.bottom <= 0 || r.top >= window.innerHeight)
+              ) {
+                touchIssues.push("offscreen-fixed-target");
+              }
               if (r.width < 44 || r.height < 44) {
                 touchIssues.push(`small:${Math.round(r.width)}x${Math.round(r.height)}`);
               }

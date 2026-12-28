@@ -41,11 +41,16 @@ describe("@icf/game-core v0.2 extensions", () => {
     expect(stick.getSample().magnitude).toBe(0);
     expect(stick.getSample().x).toBe(0);
 
-    // Clamped past radius
+    // Clamped past radius horizontally and diagonally (true circular clamp, not per-axis box clamp)
     stick.move(1, 220, 100);
     expect(stick.getSample().magnitude).toBeCloseTo(1, 5);
     expect(stick.getSample().x).toBeCloseTo(1, 5);
     expect(stick.getSample().y).toBeCloseTo(0, 5);
+
+    stick.move(1, 200, 200);
+    expect(stick.getSample().magnitude).toBeCloseTo(1, 5);
+    expect(stick.getSample().x).toBeCloseTo(Math.SQRT1_2, 5);
+    expect(stick.getSample().y).toBeCloseTo(Math.SQRT1_2, 5);
 
     expect(stick.end(2)).toBe(false);
     expect(stick.end(1)).toBe(true);
@@ -99,6 +104,8 @@ describe("@icf/game-core v0.2 extensions", () => {
     expect(store.save({ best: 38 })).toBe(true);
     expect(store.load()).toEqual({ best: 38 });
     expect(store.clear()).toBe(true);
+    expect(mem.has("save:v2")).toBe(false);
+    expect(store.load()).toEqual({ best: null });
 
     // Stored `data: null` migrates `null` directly instead of wrapping `{ v, data, updatedAt }`
     mem.set("save:nullv", JSON.stringify({ v: 1, data: null, updatedAt: 1 }));
@@ -150,6 +157,8 @@ describe("@icf/game-core v0.2 extensions", () => {
     expect(distanceAttenuatedGain(5, 10, 0.1, 1)).toBeCloseTo(0.55, 5);
     expect(distanceAttenuatedGain(Number.POSITIVE_INFINITY, 100, 2)).toBe(1);
     expect(distanceAttenuatedGain(100, 100, 2)).toBe(1);
+    expect(distanceAttenuatedGain(5, 10, 0.2, Number.NaN)).toBeCloseTo(0.2 + 0.8 * Math.pow(0.5, 1.5), 5);
+    expect(distanceAttenuatedGain(0, 10, 0.2, Number.POSITIVE_INFINITY)).toBe(1);
 
     // Compile-time verification that real DOM AudioContext matches public StudioAudioEngine + playProceduralTone types
     const _verifyDomAudioTypes = (nativeCtx: AudioContext) => {
@@ -195,6 +204,7 @@ describe("@icf/game-core v0.2 extensions", () => {
       },
     };
     expect(playProceduralTone(fakeCtx, { freqHz: 440, endFreqHz: 520 })).toBe(true);
+    expect(playProceduralTone(fakeCtx, { freqHz: 440, type: "custom" as never })).toBe(false);
     expect(playProceduralChime(fakeCtx, [330, 392, 494])).toBe(3);
     expect(started).toBe(4);
     expect(disconnected).toBe(8);
@@ -266,6 +276,16 @@ describe("@icf/game-core v0.2 extensions", () => {
     const forgedCount = new Uint8Array(encoded);
     forgedCount[13] = 1;
     expect(decodeWorldSnapshot(forgedCount)).toBeNull();
+
+    // Extreme finite float64 inputs (1e39) clamp cleanly so float32 overflow never invalidates the snapshot
+    const extremeEncoded = encodeWorldSnapshot({
+      tick: 99,
+      serverTime: epochMs,
+      players: [{ slotId: 1, x: 1e39, y: -1e39, z: 0, yaw: 0, speed: 1e39, mode: 0, vehicleKind: 0, colorIdx: 0, flags: 0 }],
+    });
+    const extremeDecoded = decodeWorldSnapshot(extremeEncoded);
+    expect(extremeDecoded).not.toBeNull();
+    expect(Number.isFinite(extremeDecoded!.players[0]!.x)).toBe(true);
   });
 
   it("scaffolds 2D/3D projects cleanly, builds 2D without three, and enforces fail-closed QA leak checks", { timeout: 30000 }, () => {
@@ -356,31 +376,55 @@ describe("@icf/game-core v0.2 extensions", () => {
       fs.unlinkSync(symAssets);
 
       // Conflicting --url/--dist OR --assert-no-qa-leak paired with browser-only flags MUST fail closed
-      expect(() =>
+      let conflictErr = "";
+      try {
         execFileSync(
           process.execPath,
           [path.join(binDir, "icf-qa.mjs"), "--url", "http://127.0.0.1:1/", "--dist", path.join(proj2d, "dist")],
-          { stdio: "pipe" }
-        )
-      ).toThrow();
-      expect(() =>
+          { encoding: "utf8", stdio: "pipe" }
+        );
+      } catch (err) {
+        conflictErr = String((err as { stderr?: unknown }).stderr ?? "");
+      }
+      expect(conflictErr).toContain("Specify either --url or --dist, not both");
+
+      let browserFlagErr = "";
+      try {
         execFileSync(
           process.execPath,
-          [path.join(binDir, "icf-qa.mjs"), "--assert-no-qa-leak", path.join(proj2d, "dist"), "--canvas"],
-          { stdio: "pipe" }
-        )
-      ).toThrow();
+          [path.join(binDir, "icf-qa.mjs"), "--assert-no-qa-leak", path.join(proj2d, "dist"), "--wait-ms", "100", "--min-font-px", "16"],
+          { encoding: "utf8", stdio: "pipe" }
+        );
+      } catch (err) {
+        browserFlagErr = String((err as { stderr?: unknown }).stderr ?? "");
+      }
+      expect(browserFlagErr).toContain("require --url or --dist");
 
-      // create-icf-game validates explicit --name and leaves zero partial dir on rejection
-      const badPkgDir = path.join(tmpRoot, "bad-pkg");
-      expect(() =>
-        execFileSync(process.execPath, [path.join(binDir, "create-icf-game.mjs"), badPkgDir, "--name", "My Game"], {
-          stdio: "pipe",
-        })
-      ).toThrow();
-      expect(fs.existsSync(badPkgDir)).toBe(false);
+      // create-icf-game validates explicit --name against npm naming rules and leaves zero partial dir on rejection
+      for (const badName of ["My Game", "node_modules", "favicon.ico", "demo~", "a".repeat(215)]) {
+        const badPkgDir = path.join(tmpRoot, `bad-pkg-${badName.length}`);
+        expect(() =>
+          execFileSync(process.execPath, [path.join(binDir, "create-icf-game.mjs"), badPkgDir, "--name", badName], {
+            stdio: "pipe",
+          })
+        ).toThrow();
+        expect(fs.existsSync(badPkgDir)).toBe(false);
+      }
 
-      // icf-sync rejects unknown flags and symlink destinations without leaving writes
+      // Scaffold and build a genuine 3D project and verify its `three` dependency & build succeed
+      const proj3d = path.join(tmpRoot, "demo-3d");
+      execFileSync(process.execPath, [path.join(binDir, "create-icf-game.mjs"), proj3d, "--name", "demo-3d", "--mode", "3d"], {
+        stdio: "pipe",
+      });
+      const pkg3d = JSON.parse(fs.readFileSync(path.join(proj3d, "package.json"), "utf8")) as {
+        dependencies?: Record<string, string>;
+      };
+      expect(pkg3d.dependencies?.three).toBe("0.188.0");
+      fs.symlinkSync(repoModules, path.join(proj3d, "node_modules"));
+      execFileSync(path.join(repoModules, ".bin/tsc"), ["--noEmit"], { cwd: proj3d });
+      execFileSync(path.join(repoModules, ".bin/vite"), ["build"], { cwd: proj3d });
+
+      // icf-sync rejects unknown flags, directory symlinks, AND dangling file symlinks without creating outside files
       expect(() =>
         execFileSync(process.execPath, [path.join(binDir, "icf-sync.mjs"), proj2d, "--nothree"], { stdio: "pipe" })
       ).toThrow();
@@ -393,6 +437,14 @@ describe("@icf/game-core v0.2 extensions", () => {
         execFileSync(process.execPath, [path.join(binDir, "icf-sync.mjs"), symTarget], { stdio: "pipe" })
       ).toThrow();
       expect(fs.readdirSync(outsideDir)).toHaveLength(0);
+
+      const danglingProj = path.join(tmpRoot, "dangling-proj");
+      fs.mkdirSync(path.join(danglingProj, "src/core/icf"), { recursive: true });
+      fs.symlinkSync(path.join(outsideDir, "created-via-dangling.ts"), path.join(danglingProj, "src/core/icf/save.ts"));
+      expect(() =>
+        execFileSync(process.execPath, [path.join(binDir, "icf-sync.mjs"), danglingProj], { stdio: "pipe" })
+      ).toThrow();
+      expect(fs.existsSync(path.join(outsideDir, "created-via-dangling.ts"))).toBe(false);
 
       // Invalid numeric CLI flags, flag-swallowing options & missing leak directories MUST fail closed
       let minFontErr = "";

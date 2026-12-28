@@ -18,7 +18,35 @@ function escapeHtml(text) {
     .replaceAll("'", "&#39;");
 }
 
-const VALID_PKG_NAME_RE = /^(?:@[a-z0-9-~][a-z0-9-._~]*\/)?[a-z0-9-~][a-z0-9-._~]*$/;
+// npm package naming rules: URL-safe lowercase characters only, <= 214 chars, no leading '.'/'_', no '~', not reserved.
+const VALID_PKG_NAME_RE =
+  /^(?:@[a-z0-9-][a-z0-9._-]*\/)?[a-z0-9-][a-z0-9._-]*$/;
+const BANNED_PKG_NAMES = new Set(["node_modules", "favicon.ico"]);
+
+function isValidNpmPackageName(name) {
+  return (
+    typeof name === "string" &&
+    name.length >= 1 &&
+    name.length <= 214 &&
+    !name.startsWith(".") &&
+    !name.startsWith("_") &&
+    !BANNED_PKG_NAMES.has(name) &&
+    VALID_PKG_NAME_RE.test(name)
+  );
+}
+
+function assertNotSymlinkPath(filePath) {
+  try {
+    if (fs.lstatSync(filePath).isSymbolicLink()) {
+      throw new Error(`Refusing symlink target in create-icf-game: ${filePath}`);
+    }
+  } catch (err) {
+    if (err && typeof err === "object" && "code" in err && err.code === "ENOENT") {
+      return;
+    }
+    throw err;
+  }
+}
 
 function requireValue(argv, idx, flag) {
   const val = argv[idx];
@@ -60,10 +88,10 @@ function parseArgs(argv) {
       .toLowerCase()
       .replace(/[^a-z0-9-]+/g, "-")
       .replace(/^-+|-+$/g, "");
-    out.name = derived || "icf-game";
-  } else if (!VALID_PKG_NAME_RE.test(out.name)) {
+    out.name = derived && isValidNpmPackageName(derived) ? derived : "icf-game";
+  } else if (!isValidNpmPackageName(out.name)) {
     throw new Error(
-      `Invalid --name "${out.name}": must be a valid lowercase npm package slug (no spaces).`
+      `Invalid --name "${out.name}": must be a valid npm package name (<=214 chars, URL-safe lowercase, not reserved).`
     );
   }
   if (!out.title) {
@@ -72,39 +100,58 @@ function parseArgs(argv) {
   return out;
 }
 
-function cleanupCreated(root, existedBefore) {
-  const removeBottomUp = (dir) => {
-    if (!fs.existsSync(dir)) return;
-    for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
-      const full = path.join(dir, ent.name);
-      if (ent.isDirectory() && !ent.isSymbolicLink()) removeBottomUp(full);
-      else fs.unlinkSync(full);
+function cleanupCreatedEntries(createdFiles, createdDirs) {
+  for (let i = createdFiles.length - 1; i >= 0; i -= 1) {
+    try {
+      if (fs.existsSync(createdFiles[i])) fs.unlinkSync(createdFiles[i]);
+    } catch {
+      // best-effort cleanup
     }
-    if (dir !== root || !existedBefore) {
-      fs.rmdirSync(dir);
-    }
-  };
-  try {
-    removeBottomUp(root);
-  } catch {
-    // best-effort cleanup
   }
-}
-
-function write(file, text) {
-  fs.mkdirSync(path.dirname(file), { recursive: true });
-  fs.writeFileSync(file, text, "utf8");
+  for (let i = createdDirs.length - 1; i >= 0; i -= 1) {
+    try {
+      if (fs.existsSync(createdDirs[i]) && fs.readdirSync(createdDirs[i]).length === 0) {
+        fs.rmdirSync(createdDirs[i]);
+      }
+    } catch {
+      // best-effort cleanup
+    }
+  }
 }
 
 function main() {
   const cfg = parseArgs(process.argv.slice(2));
   const root = path.resolve(cfg.dir);
+  assertNotSymlinkPath(root);
   const existedBefore = fs.existsSync(root);
   if (existedBefore && fs.readdirSync(root).length > 0) {
     throw new Error(`Target directory is non-empty: ${root}`);
   }
   const syncBin = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "icf-sync.mjs");
   const safeTitle = escapeHtml(cfg.title);
+  const createdFiles = [];
+  const createdDirs = [];
+  const ensureDir = (dirPath) => {
+    const missing = [];
+    let cur = dirPath;
+    while (!fs.existsSync(cur)) {
+      missing.push(cur);
+      const parent = path.dirname(cur);
+      if (parent === cur) break;
+      cur = parent;
+    }
+    if (missing.length > 0) {
+      fs.mkdirSync(dirPath, { recursive: true });
+      for (let i = missing.length - 1; i >= 0; i -= 1) {
+        createdDirs.push(missing[i]);
+      }
+    }
+  };
+  const write = (file, text) => {
+    ensureDir(path.dirname(file));
+    fs.writeFileSync(file, text, "utf8");
+    createdFiles.push(file);
+  };
 
   try {
 
@@ -355,7 +402,7 @@ jobs:
     execFileSync(process.execPath, syncArgs, { stdio: "inherit" });
     console.log(JSON.stringify({ ok: true, dir: root, mode: cfg.mode }));
   } catch (err) {
-    cleanupCreated(root, existedBefore);
+    cleanupCreatedEntries(createdFiles, createdDirs);
     throw err;
   }
 }

@@ -1,4 +1,5 @@
-export type SynthWaveform = "sine" | "triangle" | "square" | "sawtooth" | "custom";
+export type SynthWaveform = "sine" | "triangle" | "square" | "sawtooth";
+const PLAYABLE_WAVEFORMS = new Set<SynthWaveform>(["sine", "triangle", "square", "sawtooth"]);
 
 const SOFTWARE_RENDERER_RE =
   /swiftshader|llvmpipe|softpipe|microsoft\s+basic\s+render\s+driver|\bwarp\b|software|mesa\s+offscreen/i;
@@ -26,7 +27,10 @@ export function distanceAttenuatedGain(
   }
   const clampedDist = Math.max(0, Math.min(distance, maxDistance));
   const t = 1 - clampedDist / maxDistance;
-  const curved = Math.pow(t, Math.max(0.1, rolloff));
+  if (t <= 0) return floor;
+  if (t >= 1) return 1;
+  const safeRolloff = Number.isFinite(rolloff) ? Math.max(0.1, rolloff) : 1.5;
+  const curved = Math.pow(t, safeRolloff);
   return floor + (1 - floor) * curved;
 }
 
@@ -46,7 +50,7 @@ export interface SynthAudioNode {
 }
 
 export interface SynthOscillatorLike extends SynthAudioNode {
-  type: SynthWaveform;
+  type: SynthWaveform | "custom";
   frequency: {
     setValueAtTime(val: number, time: number): void;
     exponentialRampToValueAtTime(val: number, time: number): void;
@@ -81,9 +85,11 @@ export function playProceduralTone(
   opts: ToneCueOptions,
   destination?: SynthAudioNode
 ): boolean {
+  const wave = opts.type ?? "triangle";
   if (
     !ctx ||
     ctx.state !== "running" ||
+    !PLAYABLE_WAVEFORMS.has(wave) ||
     typeof ctx.createOscillator !== "function" ||
     typeof ctx.createGain !== "function"
   ) {
@@ -96,37 +102,55 @@ export function playProceduralTone(
   const f0 = Math.max(20, opts.freqHz);
   const f1 = Math.max(20, opts.endFreqHz ?? f0);
 
-  const osc = ctx.createOscillator();
-  const env = ctx.createGain();
-  osc.type = opts.type ?? "triangle";
-  osc.frequency.setValueAtTime(f0, start);
-  if (f1 !== f0) {
-    osc.frequency.exponentialRampToValueAtTime(f1, start + dur);
-  }
-  env.gain.setValueAtTime?.(0.0001, start);
-  env.gain.linearRampToValueAtTime?.(peakGain, start + atk);
-  env.gain.exponentialRampToValueAtTime?.(0.0001, start + dur);
-
-  osc.connect(env);
-  env.connect(destination ?? ctx.destination);
-  osc.onended = () => {
-    try {
-      osc.disconnect();
-      env.disconnect();
-    } catch {
-      // ignore teardown errors
+  let osc: SynthOscillatorLike | null = null;
+  let env: SynthGainLike | null = null;
+  try {
+    osc = ctx.createOscillator();
+    env = ctx.createGain();
+    osc.type = wave;
+    osc.frequency.setValueAtTime(f0, start);
+    if (f1 !== f0) {
+      osc.frequency.exponentialRampToValueAtTime(f1, start + dur);
     }
-  };
-  osc.start(start);
-  osc.stop(start + dur + 0.02);
-  return true;
+    env.gain.setValueAtTime?.(0.0001, start);
+    env.gain.linearRampToValueAtTime?.(peakGain, start + atk);
+    env.gain.exponentialRampToValueAtTime?.(0.0001, start + dur);
+
+    osc.connect(env);
+    env.connect(destination ?? ctx.destination);
+    const oscRef = osc;
+    const envRef = env;
+    osc.onended = () => {
+      try {
+        oscRef.disconnect();
+        envRef.disconnect();
+      } catch {
+        // ignore teardown errors
+      }
+    };
+    osc.start(start);
+    osc.stop(start + dur + 0.02);
+    return true;
+  } catch {
+    try {
+      osc?.disconnect();
+    } catch {
+      // ignore
+    }
+    try {
+      env?.disconnect();
+    } catch {
+      // ignore
+    }
+    return false;
+  }
 }
 
 /**
  * Schedule an original multi-note procedural chime sequence on a running AudioContext.
  */
 export function playProceduralChime(
-  ctx: SynthAudioContextLike | null | undefined,
+  ctx: (Partial<SynthAudioContextLike> & { state: string; currentTime: number; destination: SynthAudioNode }) | null | undefined,
   notesHz: readonly number[],
   stepSec = 0.09,
   opts: Omit<ToneCueOptions, "freqHz" | "delaySec"> = {},
