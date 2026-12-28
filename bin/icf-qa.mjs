@@ -471,17 +471,29 @@ async function main() {
         const canvasLoc = page.locator("canvas").first();
         if (await canvasLoc.count()) {
           const isoState = await page.evaluate(() => {
+            const establishesFixedCB = (st) => {
+              if (!st) return false;
+              if (st.transform && st.transform !== "none") return true;
+              if (st.perspective && st.perspective !== "none") return true;
+              if (st.filter && st.filter !== "none") return true;
+              if (st.backdropFilter && st.backdropFilter !== "none") return true;
+              const contain = st.contain || "";
+              if (/\b(?:layout|paint|strict|content)\b/.test(contain)) return true;
+              const wc = st.willChange || "";
+              if (/\b(?:transform|perspective|filter|backdrop-filter)\b/.test(wc)) return true;
+              return false;
+            };
             const applyCssClipPath = (box, elRect, clipPath) => {
               if (!clipPath || clipPath === "none") return box;
-              const insetMatch = clipPath.match(/^inset\(([^)]+)\)/);
+              const toPx = (tok, dim) => {
+                if (!tok) return 0;
+                const val = Number.parseFloat(tok);
+                if (!Number.isFinite(val)) return 0;
+                return tok.endsWith("%") ? (val / 100) * dim : val;
+              };
+              const insetMatch = clipPath.match(/^inset\(([^)]+)\)/i);
               if (insetMatch) {
-                const rawParts = insetMatch[1].split(/\bround\b/)[0].trim().split(/\s+/);
-                const toPx = (tok, dim) => {
-                  if (!tok) return 0;
-                  const val = Number.parseFloat(tok);
-                  if (!Number.isFinite(val)) return 0;
-                  return tok.endsWith("%") ? (val / 100) * dim : val;
-                };
+                const rawParts = insetMatch[1].split(/\bround\b/i)[0].trim().split(/\s+/);
                 const t = rawParts[0] ?? "0";
                 const r = rawParts[1] ?? t;
                 const b = rawParts[2] ?? t;
@@ -497,11 +509,56 @@ async function main() {
                   bottom: Math.min(box.bottom, cb),
                 };
               }
-              const zeroShape = /^(?:circle|ellipse)\(\s*0(?:px|%|em|rem)?\b/i.test(clipPath);
-              if (zeroShape) {
+              const circleMatch = clipPath.match(/^circle\(([^)]*)\)/i);
+              if (circleMatch) {
+                const body = circleMatch[1].trim();
+                const [rPart, posPart] = body.split(/\s+at\s+/i);
+                const rTok = (rPart || "").trim().toLowerCase();
+                if (!rTok || rTok === "closest-side" || rTok === "farthest-side") return box;
+                const diag = Math.hypot(elRect.width, elRect.height) / Math.SQRT2;
+                const rPx = rTok.endsWith("%") ? (Number.parseFloat(rTok) / 100) * diag : Number.parseFloat(rTok);
+                if (!Number.isFinite(rPx) || rPx <= 0) {
+                  return { left: box.left, top: box.top, right: box.left, bottom: box.top };
+                }
+                const posToks = posPart ? posPart.trim().split(/\s+/) : ["50%", "50%"];
+                const cx = elRect.left + toPx(posToks[0] ?? "50%", elRect.width);
+                const cy = elRect.top + toPx(posToks[1] ?? "50%", elRect.height);
+                return {
+                  left: Math.max(box.left, cx - rPx),
+                  top: Math.max(box.top, cy - rPx),
+                  right: Math.min(box.right, cx + rPx),
+                  bottom: Math.min(box.bottom, cy + rPx),
+                };
+              }
+              const ellipseMatch = clipPath.match(/^ellipse\(([^)]*)\)/i);
+              if (ellipseMatch) {
+                const body = ellipseMatch[1].trim();
+                const [rPart, posPart] = body.split(/\s+at\s+/i);
+                const rToks = (rPart || "").trim().split(/\s+/);
+                const rxTok = (rToks[0] || "").toLowerCase();
+                const ryTok = (rToks[1] || rxTok).toLowerCase();
+                if (rxTok === "closest-side" || rxTok === "farthest-side" || ryTok === "closest-side" || ryTok === "farthest-side") {
+                  return box;
+                }
+                const rx = rxTok.endsWith("%") ? (Number.parseFloat(rxTok) / 100) * elRect.width : Number.parseFloat(rxTok);
+                const ry = ryTok.endsWith("%") ? (Number.parseFloat(ryTok) / 100) * elRect.height : Number.parseFloat(ryTok);
+                if (!Number.isFinite(rx) || !Number.isFinite(ry) || rx <= 0 || ry <= 0) {
+                  return { left: box.left, top: box.top, right: box.left, bottom: box.top };
+                }
+                const posToks = posPart ? posPart.trim().split(/\s+/) : ["50%", "50%"];
+                const cx = elRect.left + toPx(posToks[0] ?? "50%", elRect.width);
+                const cy = elRect.top + toPx(posToks[1] ?? "50%", elRect.height);
+                return {
+                  left: Math.max(box.left, cx - rx),
+                  top: Math.max(box.top, cy - ry),
+                  right: Math.min(box.right, cx + rx),
+                  bottom: Math.min(box.bottom, cy + ry),
+                };
+              }
+              if (/^polygon\(\s*\)$/i.test(clipPath) || /^path\(\s*["']?\s*["']?\s*\)$/i.test(clipPath)) {
                 return { left: box.left, top: box.top, right: box.left, bottom: box.top };
               }
-              return { left: box.left, top: box.top, right: box.left, bottom: box.top };
+              return box;
             };
             const parsePx = (v) => {
               const n = Number.parseFloat(v);
@@ -522,23 +579,31 @@ async function main() {
             };
             const getCanvasClippedBox = (node) => {
               const nr = node.getBoundingClientRect();
+              const selfSt = getComputedStyle(node);
               let box = applyCssClipPath(
                 { left: nr.left, top: nr.top, right: nr.right, bottom: nr.bottom },
                 nr,
-                getComputedStyle(node).clipPath
+                selfSt.clipPath
               );
+              let isFixed = selfSt.position === "fixed";
               let cur = node.parentElement;
               while (cur && cur.nodeType === 1 && cur !== document.documentElement) {
                 const cst = getComputedStyle(cur);
-                const ar = cur.getBoundingClientRect();
-                box = applyCssClipPath(box, ar, cst.clipPath);
-                if (cst.overflowX !== "visible") {
-                  box.left = Math.max(box.left, ar.left + parsePx(cst.borderLeftWidth));
-                  box.right = Math.min(box.right, ar.right - parsePx(cst.borderRightWidth));
-                }
-                if (cst.overflowY !== "visible") {
-                  box.top = Math.max(box.top, ar.top + parsePx(cst.borderTopWidth));
-                  box.bottom = Math.min(box.bottom, ar.bottom - parsePx(cst.borderBottomWidth));
+                const isCB = establishesFixedCB(cst);
+                if (!isFixed || isCB) {
+                  const ar = cur.getBoundingClientRect();
+                  box = applyCssClipPath(box, ar, cst.clipPath);
+                  if (cst.overflowX !== "visible") {
+                    box.left = Math.max(box.left, ar.left + parsePx(cst.borderLeftWidth));
+                    box.right = Math.min(box.right, ar.right - parsePx(cst.borderRightWidth));
+                  }
+                  if (cst.overflowY !== "visible") {
+                    box.top = Math.max(box.top, ar.top + parsePx(cst.borderTopWidth));
+                    box.bottom = Math.min(box.bottom, ar.bottom - parsePx(cst.borderBottomWidth));
+                  }
+                  if (isCB) {
+                    isFixed = cst.position === "fixed";
+                  }
                 }
                 cur = cur.parentElement;
               }
@@ -648,17 +713,29 @@ async function main() {
             }
             return true;
           };
+          const establishesFixedCB = (st) => {
+            if (!st) return false;
+            if (st.transform && st.transform !== "none") return true;
+            if (st.perspective && st.perspective !== "none") return true;
+            if (st.filter && st.filter !== "none") return true;
+            if (st.backdropFilter && st.backdropFilter !== "none") return true;
+            const contain = st.contain || "";
+            if (/\b(?:layout|paint|strict|content)\b/.test(contain)) return true;
+            const wc = st.willChange || "";
+            if (/\b(?:transform|perspective|filter|backdrop-filter)\b/.test(wc)) return true;
+            return false;
+          };
           const applyCssClipPath = (box, elRect, clipPath) => {
             if (!clipPath || clipPath === "none") return box;
-            const insetMatch = clipPath.match(/^inset\(([^)]+)\)/);
+            const toPx = (tok, dim) => {
+              if (!tok) return 0;
+              const val = Number.parseFloat(tok);
+              if (!Number.isFinite(val)) return 0;
+              return tok.endsWith("%") ? (val / 100) * dim : val;
+            };
+            const insetMatch = clipPath.match(/^inset\(([^)]+)\)/i);
             if (insetMatch) {
-              const rawParts = insetMatch[1].split(/\bround\b/)[0].trim().split(/\s+/);
-              const toPx = (tok, dim) => {
-                if (!tok) return 0;
-                const val = Number.parseFloat(tok);
-                if (!Number.isFinite(val)) return 0;
-                return tok.endsWith("%") ? (val / 100) * dim : val;
-              };
+              const rawParts = insetMatch[1].split(/\bround\b/i)[0].trim().split(/\s+/);
               const t = rawParts[0] ?? "0";
               const r = rawParts[1] ?? t;
               const b = rawParts[2] ?? t;
@@ -670,16 +747,67 @@ async function main() {
                 bottom: Math.min(box.bottom, elRect.bottom - toPx(b, elRect.height)),
               };
             }
-            return { left: box.left, top: box.top, right: box.left, bottom: box.top };
+            const circleMatch = clipPath.match(/^circle\(([^)]*)\)/i);
+            if (circleMatch) {
+              const body = circleMatch[1].trim();
+              const [rPart, posPart] = body.split(/\s+at\s+/i);
+              const rTok = (rPart || "").trim().toLowerCase();
+              if (!rTok || rTok === "closest-side" || rTok === "farthest-side") return box;
+              const diag = Math.hypot(elRect.width, elRect.height) / Math.SQRT2;
+              const rPx = rTok.endsWith("%") ? (Number.parseFloat(rTok) / 100) * diag : Number.parseFloat(rTok);
+              if (!Number.isFinite(rPx) || rPx <= 0) {
+                return { left: box.left, top: box.top, right: box.left, bottom: box.top };
+              }
+              const posToks = posPart ? posPart.trim().split(/\s+/) : ["50%", "50%"];
+              const cx = elRect.left + toPx(posToks[0] ?? "50%", elRect.width);
+              const cy = elRect.top + toPx(posToks[1] ?? "50%", elRect.height);
+              return {
+                left: Math.max(box.left, cx - rPx),
+                top: Math.max(box.top, cy - rPx),
+                right: Math.min(box.right, cx + rPx),
+                bottom: Math.min(box.bottom, cy + rPx),
+              };
+            }
+            const ellipseMatch = clipPath.match(/^ellipse\(([^)]*)\)/i);
+            if (ellipseMatch) {
+              const body = ellipseMatch[1].trim();
+              const [rPart, posPart] = body.split(/\s+at\s+/i);
+              const rToks = (rPart || "").trim().split(/\s+/);
+              const rxTok = (rToks[0] || "").toLowerCase();
+              const ryTok = (rToks[1] || rxTok).toLowerCase();
+              if (rxTok === "closest-side" || rxTok === "farthest-side" || ryTok === "closest-side" || ryTok === "farthest-side") {
+                return box;
+              }
+              const rx = rxTok.endsWith("%") ? (Number.parseFloat(rxTok) / 100) * elRect.width : Number.parseFloat(rxTok);
+              const ry = ryTok.endsWith("%") ? (Number.parseFloat(ryTok) / 100) * elRect.height : Number.parseFloat(ryTok);
+              if (!Number.isFinite(rx) || !Number.isFinite(ry) || rx <= 0 || ry <= 0) {
+                return { left: box.left, top: box.top, right: box.left, bottom: box.top };
+              }
+              const posToks = posPart ? posPart.trim().split(/\s+/) : ["50%", "50%"];
+              const cx = elRect.left + toPx(posToks[0] ?? "50%", elRect.width);
+              const cy = elRect.top + toPx(posToks[1] ?? "50%", elRect.height);
+              return {
+                left: Math.max(box.left, cx - rx),
+                top: Math.max(box.top, cy - ry),
+                right: Math.min(box.right, cx + rx),
+                bottom: Math.min(box.bottom, cy + ry),
+              };
+            }
+            if (/^polygon\(\s*\)$/i.test(clipPath) || /^path\(\s*["']?\s*["']?\s*\)$/i.test(clipPath)) {
+              return { left: box.left, top: box.top, right: box.left, bottom: box.top };
+            }
+            return box;
           };
           const getVisibleClipRect = (el) => {
             const r = el.getBoundingClientRect();
+            const selfSt = getComputedStyle(el);
             let box = applyCssClipPath(
               { left: r.left, top: r.top, right: r.right, bottom: r.bottom },
               r,
-              getComputedStyle(el).clipPath
+              selfSt.clipPath
             );
-            let hasFixedAnc = false;
+            let isFixed = selfSt.position === "fixed";
+            let hasFixedAnc = isFixed || selfSt.position === "sticky";
             const docSt = getComputedStyle(document.documentElement);
             const bodySt = document.body ? getComputedStyle(document.body) : null;
             const xClipDoc =
@@ -696,27 +824,29 @@ async function main() {
               if (cst.position === "fixed" || cst.position === "sticky") {
                 hasFixedAnc = true;
               }
-              const ar = cur.getBoundingClientRect();
-              box = applyCssClipPath(box, ar, cst.clipPath);
-              if (
-                cur !== document.documentElement &&
-                cur !== document.body &&
-                (cst.overflowX !== "visible" || cst.overflowY !== "visible")
-              ) {
-                if (cst.overflowX !== "visible") {
-                  box.left = Math.max(box.left, ar.left + parsePx(cst.borderLeftWidth));
-                  box.right = Math.min(box.right, ar.right - parsePx(cst.borderRightWidth));
+              const isCB = establishesFixedCB(cst);
+              if (!isFixed || isCB) {
+                const ar = cur.getBoundingClientRect();
+                box = applyCssClipPath(box, ar, cst.clipPath);
+                if (
+                  cur !== document.documentElement &&
+                  cur !== document.body &&
+                  (cst.overflowX !== "visible" || cst.overflowY !== "visible")
+                ) {
+                  if (cst.overflowX !== "visible") {
+                    box.left = Math.max(box.left, ar.left + parsePx(cst.borderLeftWidth));
+                    box.right = Math.min(box.right, ar.right - parsePx(cst.borderRightWidth));
+                  }
+                  if (cst.overflowY !== "visible") {
+                    box.top = Math.max(box.top, ar.top + parsePx(cst.borderTopWidth));
+                    box.bottom = Math.min(box.bottom, ar.bottom - parsePx(cst.borderBottomWidth));
+                  }
                 }
-                if (cst.overflowY !== "visible") {
-                  box.top = Math.max(box.top, ar.top + parsePx(cst.borderTopWidth));
-                  box.bottom = Math.min(box.bottom, ar.bottom - parsePx(cst.borderBottomWidth));
+                if (isCB) {
+                  isFixed = cst.position === "fixed";
                 }
               }
               cur = cur.parentElement;
-            }
-            const selfSt = getComputedStyle(el);
-            if (selfSt.position === "fixed" || selfSt.position === "sticky") {
-              hasFixedAnc = true;
             }
             if (hasFixedAnc || xClipDoc || box.left < 0) {
               box.left = Math.max(box.left, 0);

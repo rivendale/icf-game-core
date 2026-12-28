@@ -68,6 +68,24 @@ export function hasForbiddenNoThreeImport(rawCode) {
           found = true;
           return;
         }
+      } else if (ts.isImportTypeNode(node)) {
+        if (
+          ts.isLiteralTypeNode(node.argument) &&
+          ts.isStringLiteralLike(node.argument.literal) &&
+          isForbiddenSpecifier(node.argument.literal.text)
+        ) {
+          found = true;
+          return;
+        }
+      } else if (ts.isImportEqualsDeclaration(node)) {
+        if (
+          ts.isExternalModuleReference(node.moduleReference) &&
+          ts.isStringLiteralLike(node.moduleReference.expression) &&
+          isForbiddenSpecifier(node.moduleReference.expression.text)
+        ) {
+          found = true;
+          return;
+        }
       } else if (ts.isCallExpression(node) && node.arguments.length >= 1) {
         const isDynamicImport = node.expression.kind === ts.SyntaxKind.ImportKeyword;
         const isRequire = ts.isIdentifier(node.expression) && node.expression.text === "require";

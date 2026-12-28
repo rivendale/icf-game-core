@@ -616,4 +616,73 @@ await import(pathToFileURL(${JSON.stringify(syncPath)}).href);`,
       removeDirBottomUp(tmpRoot);
     }
   });
+
+  it("catches ImportTypeNode and ImportEqualsDeclaration in icf-sync no-three AST check", () => {
+    const syncPath = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../bin/icf-sync.mjs");
+    const out = execFileSync(
+      process.execPath,
+      [
+        "--input-type=module",
+        "-e",
+        `import { hasForbiddenNoThreeImport } from ${JSON.stringify(syncPath)};
+         console.log(JSON.stringify({
+           importType: hasForbiddenNoThreeImport('export type S = import("three").Scene;'),
+           importEquals: hasForbiddenNoThreeImport('import T = require("three");'),
+           localHelper: hasForbiddenNoThreeImport('export type S = import("./threeHelper").Scene;'),
+         }));`,
+      ],
+      { encoding: "utf8" }
+    );
+    expect(JSON.parse(out.trim())).toEqual({
+      importType: true,
+      importEquals: true,
+      localHelper: false,
+    });
+  });
+
+  it("keeps circle/polygon clip-path targets and fixed elements inside zero-height overflow:hidden ancestors visible in icf-qa", () => {
+    const qaPath = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../bin/icf-qa.mjs");
+    const qaSrc = fs.readFileSync(qaPath, "utf8");
+    expect(qaSrc).toContain("establishesFixedCB");
+    expect(qaSrc).toContain("circleMatch");
+    expect(qaSrc).toContain("ellipseMatch");
+    const evalScript = `
+      const src = ${JSON.stringify(qaSrc)};
+      const m = src.match(/const establishesFixedCB = \\(st\\) => \\{[\\s\\S]*?const getCanvasClippedBox = \\(node\\) => \\{[\\s\\S]*?return \\{ width: Math\\.max\\(0, box\\.right - box\\.left\\), height: Math\\.max\\(0, box\\.bottom - box\\.top\\) \\};\\s*\\};/);
+      if (!m) throw new Error("missing helper block");
+      const styles = new WeakMap();
+      const rects = new WeakMap();
+      const mk = (tag, st, r, parent = null) => {
+        const rect = { ...r, width: r.right - r.left, height: r.bottom - r.top };
+        const el = { tag, nodeType: 1, parentElement: parent, getBoundingClientRect: () => rect };
+        styles.set(el, st);
+        rects.set(el, rect);
+        return el;
+      };
+      globalThis.document = { documentElement: { nodeType: 1 } };
+      globalThis.getComputedStyle = (el) => styles.get(el) || {};
+      const wrapper = mk("div", { overflowX: "hidden", overflowY: "hidden", clipPath: "none", transform: "none" }, { left: 0, top: 0, right: 390, bottom: 0 });
+      const fixedCanvas = mk("canvas", { position: "fixed", clipPath: "none" }, { left: 0, top: 0, right: 390, bottom: 844 }, wrapper);
+      const circleBtn = mk("button", { position: "fixed", clipPath: "circle(50% at 50% 50%)" }, { left: 300, top: 700, right: 364, bottom: 764 }, wrapper);
+      const zeroCircle = mk("button", { position: "fixed", clipPath: "circle(0px)" }, { left: 10, top: 10, right: 74, bottom: 74 }, wrapper);
+      const fn = new Function(m[0] + "; return { getCanvasClippedBox, applyCssClipPath };");
+      const { getCanvasClippedBox, applyCssClipPath } = fn();
+      const cBox = getCanvasClippedBox(fixedCanvas);
+      const bBox = getCanvasClippedBox(circleBtn);
+      const zBox = applyCssClipPath({ left: 10, top: 10, right: 74, bottom: 74 }, { left: 10, top: 10, right: 74, bottom: 74, width: 64, height: 64 }, "circle(0px)");
+      const polyBox = applyCssClipPath({ left: 10, top: 10, right: 74, bottom: 74 }, { left: 10, top: 10, right: 74, bottom: 74, width: 64, height: 64 }, "polygon(50% 0%, 100% 100%, 0% 100%)");
+      const fixedInTransform = mk("div", { overflowX: "hidden", overflowY: "hidden", transform: "translateZ(0)", clipPath: "none" }, { left: 0, top: 0, right: 390, bottom: 0 });
+      const trappedCanvas = mk("canvas", { position: "fixed", clipPath: "none" }, { left: 0, top: 0, right: 390, bottom: 844 }, fixedInTransform);
+      const tBox = getCanvasClippedBox(trappedCanvas);
+      console.log(JSON.stringify({ cBox, bBox, zW: zBox.right - zBox.left, pW: polyBox.right - polyBox.left, tBox }));
+    `;
+    const out = execFileSync(process.execPath, ["--input-type=module", "-e", evalScript], { encoding: "utf8" });
+    expect(JSON.parse(out.trim())).toEqual({
+      cBox: { width: 390, height: 844 },
+      bBox: { width: 64, height: 64 },
+      zW: 0,
+      pW: 64,
+      tBox: { width: 390, height: 0 },
+    });
+  });
 });

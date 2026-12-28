@@ -818,6 +818,15 @@ describe("toon & portalShell", () => {
     expect(legal.coppaSafe).toBe(true);
     expect(legal.trackingEnabled).toBe(false);
     expect(legal.links.map((l) => l.id)).toEqual(["privacy", "terms"]);
+    expect(legal.links.map((l) => l.href)).toEqual(["/privacy.html", "/tos.html"]);
+
+    const smallClock = new FrameClock({ fixedStepSec: 1 / 1000 });
+    expect(smallClock.maxSubsteps).toBeGreaterThanOrEqual(100);
+    let smallSteps = 0;
+    smallClock.step(1 / 60, () => {
+      smallSteps += 1;
+    });
+    expect(smallSteps).toBe(16);
 
     const prodTune = new TuneRegistry({ isDev: false, search: "?tune=1" });
     expect(prodTune.enabled).toBe(false);

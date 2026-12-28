@@ -26,8 +26,8 @@ export function createLegalLinks(options: LegalLinksOptions = {}): LegalLinksCon
     coppaSafe: true,
     trackingEnabled: false,
     links: [
-      { id: "privacy", label: "Privacy", href: options.privacyHref ?? "/privacy" },
-      { id: "terms", label: "Terms", href: options.termsHref ?? "/terms" },
+      { id: "privacy", label: "Privacy", href: options.privacyHref ?? "/privacy.html" },
+      { id: "terms", label: "Terms", href: options.termsHref ?? "/tos.html" },
     ],
   };
 }

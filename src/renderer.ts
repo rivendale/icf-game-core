@@ -290,7 +290,8 @@ export class FrameClock {
     const requestedStep = options.fixedStepSec ?? MAX_FIXED_STEP_SEC;
     this.fixedStepSec = Math.min(MAX_FIXED_STEP_SEC, Math.max(1 / 1000, requestedStep));
     this.maxFrameDeltaSec = Math.max(this.fixedStepSec, options.maxFrameDeltaSec ?? 0.1);
-    this.maxSubsteps = Math.max(1, options.maxSubsteps ?? 12);
+    const defaultSubsteps = Math.max(12, Math.ceil(this.maxFrameDeltaSec / this.fixedStepSec) + 1);
+    this.maxSubsteps = Math.max(1, options.maxSubsteps ?? defaultSubsteps);
   }
 
   reset(): void {
