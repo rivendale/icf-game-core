@@ -7,6 +7,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { execFileSync } from "node:child_process";
+import { builtinModules } from "node:module";
 import { fileURLToPath } from "node:url";
 
 function escapeHtml(text) {
@@ -18,10 +19,14 @@ function escapeHtml(text) {
     .replaceAll("'", "&#39;");
 }
 
-// npm package naming rules: URL-safe lowercase characters only, <= 214 chars, no leading '.'/'_', no '~', not reserved.
+// npm package naming rules: URL-safe lowercase characters only, <= 214 chars, no leading '.'/'_', no '~', not reserved or Node builtin.
 const VALID_PKG_NAME_RE =
   /^(?:@[a-z0-9-][a-z0-9._-]*\/)?[a-z0-9-][a-z0-9._-]*$/;
-const BANNED_PKG_NAMES = new Set(["node_modules", "favicon.ico"]);
+const BANNED_PKG_NAMES = new Set([
+  "node_modules",
+  "favicon.ico",
+  ...builtinModules.map((m) => m.replace(/^node:/, "")),
+]);
 
 function isValidNpmPackageName(name) {
   return (
@@ -149,11 +154,12 @@ function main() {
   };
   const write = (file, text) => {
     ensureDir(path.dirname(file));
-    fs.writeFileSync(file, text, "utf8");
     createdFiles.push(file);
+    fs.writeFileSync(file, text, "utf8");
   };
 
   try {
+    ensureDir(path.join(root, "src/core/icf"));
 
   const deps = cfg.mode === "3d" ? { three: "0.188.0" } : {};
   const devDeps = {

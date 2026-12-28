@@ -36,6 +36,7 @@ jobs:
             exit 1
           fi
           mkdir -p "$TMP_WORK/app2d/node_modules"
+          ln -s "$PWD/node_modules/.bin" "$TMP_WORK/app2d/node_modules/.bin"
           for entry in "$PWD/node_modules"/*; do
             base=$(basename "$entry")
             [ "$base" = "three" ] && continue

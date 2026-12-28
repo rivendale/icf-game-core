@@ -178,7 +178,7 @@ describe("InputController", () => {
     expect(input.isActionDown("fire")).toBe(false);
     expect(input.getTouchCount()).toBe(0);
 
-    // Pause blocks input and clears active keys
+    // Pause blocks input and clears active keys (must remain cleared on resume!)
     doc.hidden = false;
     win.emit("keydown", { code: "Space" });
     expect(input.isActionDown("jump")).toBe(true);
@@ -189,6 +189,7 @@ describe("InputController", () => {
 
     // Paused touchend must keep touchCount 0 and not leave phantom touches on resume
     input.setPaused(false);
+    expect(input.isActionDown("jump")).toBe(false);
     canvas.emit("touchstart", { target: canvas, touches: { length: 2 }, targetTouches: { length: 2 } });
     expect(input.getTouchCount()).toBe(2);
     input.setPaused(true);
@@ -367,6 +368,17 @@ describe("renderer primitives", () => {
     expect(nanInitCtrl.getDpr()).toBe(2);
     nanInitCtrl.reset(Number.NaN);
     expect(nanInitCtrl.getDpr()).toBe(2);
+
+    // Sub-0.25 step-down (e.g. 0.2 - 0.25 = -0.05) clamps cleanly to minDpr (never jumps up to maxDpr)
+    const tinyStepCtrl = new AdaptiveDprController({
+      devicePixelRatio: 1,
+      minDpr: 0.1,
+      initialDpr: 0.2,
+      step: 0.25,
+      windowSize: 2,
+    });
+    tinyStepCtrl.recordFrame(35);
+    expect(tinyStepCtrl.recordFrame(35)).toBe(0.1);
 
     // Exponential backoff when trial step-ups fail
     const backoffDpr = new AdaptiveDprController({
@@ -548,6 +560,7 @@ describe("StudioAudioEngine", () => {
     expect(engine.getBusVolume("ui")).toBe(0);
     engine.setBusVolume("music", Number.NaN);
     expect(engine.getBusVolume("music")).toBe(2);
+    engine.duckMusic(Number.NaN);
 
     engine.attachUnlockListeners(target);
     engine.detachUnlockListeners();
@@ -555,6 +568,10 @@ describe("StudioAudioEngine", () => {
       mock.ctx.state = "running";
     };
     expect(await engine.unlock()).toBe(true);
+    engine.duckMusic(Number.NaN);
+    engine.setBusVolume("music", 0.5);
+    expect(engine.getBusVolume("music")).toBe(0.5);
+    expect(mock.createdGains[4]?.gain.value).toBeCloseTo(0.5, 5);
     // Explicitly detached before suspend must stay detached when interrupted later
     mock.ctx.state = "suspended";
     for (const fn of stateListeners) fn();

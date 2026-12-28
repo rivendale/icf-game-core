@@ -337,13 +337,16 @@ export class StudioAudioEngine {
   }
 
   duckMusic(duckFactor = 0.35, holdMs = 350, fadeMs = 120): void {
+    if (!Number.isFinite(duckFactor)) return;
     const ctx = this.ensureGraph();
     const musicBus = this.buses.get("music");
     if (!ctx || !musicBus) return;
 
+    const safeHoldMs = Number.isFinite(holdMs) ? Math.max(0, holdMs) : 350;
+    const safeFadeMs = Number.isFinite(fadeMs) ? Math.max(0, fadeMs) : 120;
     this.musicDuckFactor = Math.max(0, Math.min(1, duckFactor));
     const targetGain = this.busVolumes.music * this.musicDuckFactor;
-    setParamSmooth(musicBus.gain, targetGain, ctx.currentTime, fadeMs / 1000);
+    setParamSmooth(musicBus.gain, targetGain, ctx.currentTime, safeFadeMs / 1000);
 
     if (this.duckTimer !== null) {
       clearTimeout(this.duckTimer);
@@ -352,9 +355,9 @@ export class StudioAudioEngine {
       this.duckTimer = null;
       this.musicDuckFactor = 1;
       if (this.ctx && musicBus) {
-        setParamSmooth(musicBus.gain, this.busVolumes.music, this.ctx.currentTime, fadeMs / 1000);
+        setParamSmooth(musicBus.gain, this.busVolumes.music, this.ctx.currentTime, safeFadeMs / 1000);
       }
-    }, Math.max(0, holdMs));
+    }, safeHoldMs);
   }
 
   playBuffer(buffer: unknown, options: PlayBufferOptions = {}): BufferSourceNodeLike | null {

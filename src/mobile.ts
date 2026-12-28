@@ -30,12 +30,9 @@ export function isCoarsePointer(): boolean {
 
 /** Axis-aligned overlap check (strict positive area intersection). */
 export function rectsOverlap(a: RectLike, b: RectLike): boolean {
-  return (
-    a.left < b.right &&
-    a.right > b.left &&
-    a.top < b.bottom &&
-    a.bottom > b.top
-  );
+  const overlapW = Math.min(a.right, b.right) - Math.max(a.left, b.left);
+  const overlapH = Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top);
+  return overlapW > 0 && overlapH > 0;
 }
 
 export interface TouchTargetMeasurement {

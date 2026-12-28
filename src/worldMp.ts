@@ -30,6 +30,9 @@ export function buildJoinShareUrl(baseHref: string, roomCode: string): string | 
   if (!normalized) return null;
   try {
     const url = new URL(baseHref);
+    if (url.protocol !== "http:" && url.protocol !== "https:") {
+      return null;
+    }
     url.searchParams.set("join", normalized);
     return url.toString();
   } catch {

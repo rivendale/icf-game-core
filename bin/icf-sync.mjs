@@ -36,18 +36,22 @@ function stripThreeFromRenderer(raw) {
     target,
     "const ACESFilmicToneMapping = 4;\ntype ToneMapping = number;"
   );
-  if (/\bfrom\s+["']three["']/.test(stripped)) {
+  if (/(?:\bfrom\s+|import\s+)["']three(?:\/[^"']*)?["']/.test(stripped)) {
     throw new Error("icf-sync: stripThreeFromRenderer left a residual Three import in renderer.ts");
   }
   return stripped;
 }
 
 function stripToonFromIndex(raw) {
-  const re = /\nexport \{[^}]*\} from "\.\/toon\.js";\n/;
+  const re = /\nexport\s+(?:\{[^}]*\}|\*)\s+from\s+["']\.\/toon\.(?:js|ts)["'];?\n?/;
   if (!re.test(raw)) {
     throw new Error("icf-sync: stripToonFromIndex failed to find toon export in index.ts");
   }
-  return raw.replace(re, "\n");
+  const stripped = raw.replace(re, "\n");
+  if (/["']\.\/toon\.(?:js|ts)["']/.test(stripped)) {
+    throw new Error("icf-sync: stripToonFromIndex left a residual toon reference in index.ts");
+  }
+  return stripped;
 }
 
 function assertNotSymlink(filePath) {
@@ -120,7 +124,24 @@ function main() {
   }
   fs.mkdirSync(repoAbs, { recursive: true });
   const repoReal = fs.realpathSync(repoAbs);
-  fs.mkdirSync(outDir, { recursive: true });
+  const createdDirs = [];
+  const ensureTrackedDir = (dirPath) => {
+    const missing = [];
+    let cur = dirPath;
+    while (!fs.existsSync(cur)) {
+      missing.push(cur);
+      const parent = path.dirname(cur);
+      if (parent === cur) break;
+      cur = parent;
+    }
+    if (missing.length > 0) {
+      fs.mkdirSync(dirPath, { recursive: true });
+      for (let i = missing.length - 1; i >= 0; i -= 1) {
+        createdDirs.push(missing[i]);
+      }
+    }
+  };
+  ensureTrackedDir(outDir);
   assertContainedRealPath(repoReal, outDir);
 
   const manifestPath = path.join(outDir, ".icf-manifest.json");
@@ -200,6 +221,15 @@ function main() {
         }
       } catch {
         // best-effort rollback
+      }
+    }
+    for (let i = createdDirs.length - 1; i >= 0; i -= 1) {
+      try {
+        if (fs.existsSync(createdDirs[i]) && fs.readdirSync(createdDirs[i]).length === 0) {
+          fs.rmdirSync(createdDirs[i]);
+        }
+      } catch {
+        // best-effort cleanup
       }
     }
     throw err;

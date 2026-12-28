@@ -465,47 +465,71 @@ async function main() {
       }
 
       let pngCheck = { painted: true, distinctColors: 0, bytes: 0 };
+      let canvasVisibleBeforeIso = true;
       if (args.canvas) {
         const canvasLoc = page.locator("canvas").first();
         if (await canvasLoc.count()) {
-          await page.evaluate(() => {
+          const isoState = await page.evaluate(() => {
             const target = document.querySelector("canvas");
-            if (target) {
-              target.setAttribute("data-icf-qa-target", "1");
-              target.setAttribute("data-icf-qa-prev-style", target.getAttribute("style") ?? "");
-              const st = target.style;
-              st.setProperty("visibility", "visible", "important");
-              st.setProperty("background", "transparent", "important");
-              st.setProperty("background-image", "none", "important");
-              st.setProperty("border", "none", "important");
-              st.setProperty("outline", "none", "important");
-              st.setProperty("box-shadow", "none", "important");
-              st.setProperty("border-radius", "0", "important");
-            }
-            const s = document.createElement("style");
-            s.id = "icf-qa-isolate";
-            s.textContent =
-              '* { visibility: hidden !important; } html, body { background: transparent !important; background-image: none !important; } canvas[data-icf-qa-target="1"] { visibility: visible !important; }';
-            document.head.appendChild(s);
-          });
-          let shot;
-          try {
-            shot = await canvasLoc.screenshot({ omitBackground: true });
-          } finally {
-            await page.evaluate(() => {
-              document.getElementById("icf-qa-isolate")?.remove();
-              const target = document.querySelector('[data-icf-qa-target="1"]');
-              if (target) {
-                const prev = target.getAttribute("data-icf-qa-prev-style");
-                if (prev) target.setAttribute("style", prev);
-                else target.removeAttribute("style");
-                target.removeAttribute("data-icf-qa-prev-style");
-                target.removeAttribute("data-icf-qa-target");
+            if (!target) return { visible: false };
+            const cst = getComputedStyle(target);
+            const visible =
+              cst.display !== "none" &&
+              cst.visibility !== "hidden" &&
+              Number.parseFloat(cst.opacity) > 0;
+            if (!visible) return { visible: false };
+            const saved = new Map();
+            for (const el of document.querySelectorAll("*")) {
+              saved.set(el, el.getAttribute("style"));
+              if (el !== target) {
+                el.style.setProperty("visibility", "hidden", "important");
               }
-            });
+            }
+            if (!saved.has(document.documentElement)) {
+              saved.set(document.documentElement, document.documentElement.getAttribute("style"));
+            }
+            document.documentElement.style.setProperty("background", "transparent", "important");
+            document.documentElement.style.setProperty("background-image", "none", "important");
+            if (document.body) {
+              if (!saved.has(document.body)) {
+                saved.set(document.body, document.body.getAttribute("style"));
+              }
+              document.body.style.setProperty("background", "transparent", "important");
+              document.body.style.setProperty("background-image", "none", "important");
+            }
+            window.__icfQaSavedStyles = [...saved.entries()];
+            const st = target.style;
+            st.setProperty("visibility", "visible", "important");
+            st.setProperty("background", "transparent", "important");
+            st.setProperty("background-image", "none", "important");
+            st.setProperty("border", "none", "important");
+            st.setProperty("outline", "none", "important");
+            st.setProperty("box-shadow", "none", "important");
+            st.setProperty("border-radius", "0", "important");
+            return { visible: true };
+          });
+          if (!isoState.visible) {
+            canvasVisibleBeforeIso = false;
+            pngCheck = { painted: false, distinctColors: 0, bytes: 0 };
+          } else {
+            let shot;
+            try {
+              shot = await canvasLoc.screenshot({ omitBackground: true });
+            } finally {
+              await page.evaluate(() => {
+                const saved = window.__icfQaSavedStyles;
+                if (Array.isArray(saved)) {
+                  for (const [el, prev] of saved) {
+                    if (prev === null || prev === undefined) el.removeAttribute("style");
+                    else el.setAttribute("style", prev);
+                  }
+                  delete window.__icfQaSavedStyles;
+                }
+              });
+            }
+            const parsed = inspectPngBuffer(shot);
+            pngCheck = { ...parsed, bytes: shot.byteLength };
           }
-          const parsed = inspectPngBuffer(shot);
-          pngCheck = { ...parsed, bytes: shot.byteLength };
         } else {
           pngCheck = { painted: false, distinctColors: 0, bytes: 0 };
         }
@@ -544,11 +568,12 @@ async function main() {
                 continue;
               }
               visibleCount += 1;
-              if (
-                (st.position === "fixed" || st.position === "sticky") &&
-                (r.right <= 0 || r.left >= expectedW || r.bottom <= 0 || r.top >= window.innerHeight)
-              ) {
-                touchIssues.push("offscreen-fixed-target");
+              if (st.position === "fixed" || st.position === "sticky") {
+                const clipW = Math.min(expectedW, r.right) - Math.max(0, r.left);
+                const clipH = Math.min(window.innerHeight, r.bottom) - Math.max(0, r.top);
+                if (clipW < 44 || clipH < 44) {
+                  touchIssues.push("offscreen-fixed-target");
+                }
               }
               if (r.width < 44 || r.height < 44) {
                 touchIssues.push(`small:${Math.round(r.width)}x${Math.round(r.height)}`);
@@ -587,7 +612,7 @@ async function main() {
         }
       );
 
-      const canvasOk = !args.canvas || (metrics.canvasBoxOk && pngCheck.painted);
+      const canvasOk = !args.canvas || (canvasVisibleBeforeIso && metrics.canvasBoxOk && pngCheck.painted);
       if (args.out) {
         fs.mkdirSync(args.out, { recursive: true });
         await page.screenshot({ path: path.join(args.out, `${vp.name}.png`) });

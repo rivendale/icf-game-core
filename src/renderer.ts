@@ -79,12 +79,17 @@ export class AdaptiveDprController {
     this.trialIntervalMs = Math.max(0, options.trialIntervalMs ?? 5000);
     this.maxBackoffExponent = Math.max(0, options.maxBackoffExponent ?? 6);
     this.trialCooldownRemainingMs = this.trialIntervalMs;
-    this.currentDpr = this.clampDpr(options.initialDpr ?? this.maxDpr);
+    const rawInitial = options.initialDpr;
+    const validInitial =
+      rawInitial !== undefined && Number.isFinite(rawInitial) && rawInitial > 0
+        ? rawInitial
+        : this.maxDpr;
+    this.currentDpr = this.clampDpr(validInitial);
     this.preTrialDpr = this.currentDpr;
   }
 
   private clampDpr(dpr: number): number {
-    const valid = Number.isFinite(dpr) && dpr > 0 ? dpr : this.maxDpr;
+    const valid = Number.isFinite(dpr) ? dpr : this.maxDpr;
     return Math.min(this.maxDpr, Math.max(this.minDpr, Math.round(valid * 100) / 100));
   }
 
@@ -110,7 +115,8 @@ export class AdaptiveDprController {
   }
 
   reset(dpr = this.maxDpr): void {
-    this.currentDpr = this.clampDpr(dpr);
+    const valid = Number.isFinite(dpr) && dpr > 0 ? dpr : this.maxDpr;
+    this.currentDpr = this.clampDpr(valid);
     this.preTrialDpr = this.currentDpr;
     this.samples = [];
     this.stableFastFrames = 0;

@@ -71,6 +71,19 @@ describe("@icf/game-core v0.2 extensions", () => {
         { left: 40, top: 0, right: 80, bottom: 40 }
       )
     ).toBe(false);
+    // Zero-area collapsed rect inside another rect must NOT report positive-area overlap
+    expect(
+      rectsOverlap(
+        { left: 0, top: 20, right: 100, bottom: 80 },
+        { left: 0, top: 50, right: 100, bottom: 50 }
+      )
+    ).toBe(false);
+    expect(
+      auditTouchTargets(
+        [{ label: "Btn", width: 50, height: 60, rect: { left: 0, top: 20, right: 50, bottom: 80 } }],
+        [{ left: 0, top: 50, right: 100, bottom: 50 }]
+      ).ok
+    ).toBe(true);
 
     const res = auditTouchTargets(
       [
@@ -218,6 +231,7 @@ describe("@icf/game-core v0.2 extensions", () => {
     expect(buildJoinShareUrl("https://ridgecity.icf.games/", code)).toBe(
       `https://ridgecity.icf.games/?join=${code}`
     );
+    expect(buildJoinShareUrl("javascript:alert(1)//", code)).toBeNull();
     expect(
       buildWorldRelayWsUrl("https://icf-world-mp.example.workers.dev/#menu", "ridgecity", code)
     ).toBe(`wss://icf-world-mp.example.workers.dev/ws?game=ridgecity&room=${code}`);
@@ -388,6 +402,18 @@ describe("@icf/game-core v0.2 extensions", () => {
       }
       expect(conflictErr).toContain("Specify either --url or --dist, not both");
 
+      let canvasFlagErr = "";
+      try {
+        execFileSync(
+          process.execPath,
+          [path.join(binDir, "icf-qa.mjs"), "--assert-no-qa-leak", path.join(proj2d, "dist"), "--canvas"],
+          { encoding: "utf8", stdio: "pipe" }
+        );
+      } catch (err) {
+        canvasFlagErr = String((err as { stderr?: unknown }).stderr ?? "");
+      }
+      expect(canvasFlagErr).toContain("require --url or --dist");
+
       let browserFlagErr = "";
       try {
         execFileSync(
@@ -400,8 +426,8 @@ describe("@icf/game-core v0.2 extensions", () => {
       }
       expect(browserFlagErr).toContain("require --url or --dist");
 
-      // create-icf-game validates explicit --name against npm naming rules and leaves zero partial dir on rejection
-      for (const badName of ["My Game", "node_modules", "favicon.ico", "demo~", "a".repeat(215)]) {
+      // create-icf-game validates explicit --name against npm naming rules (including builtins) and leaves zero partial dir on rejection
+      for (const badName of ["My Game", "node_modules", "favicon.ico", "fs", "http", "demo~", "a".repeat(215)]) {
         const badPkgDir = path.join(tmpRoot, `bad-pkg-${badName.length}`);
         expect(() =>
           execFileSync(process.execPath, [path.join(binDir, "create-icf-game.mjs"), badPkgDir, "--name", badName], {
@@ -484,22 +510,25 @@ describe("@icf/game-core v0.2 extensions", () => {
       expect(fs.existsSync(path.join(proj2d, "src/core/icf/toon.ts"))).toBe(true);
       // Refusal on stale toon.ts local edit must NOT partially write renderer.ts / index.ts
       fs.appendFileSync(path.join(proj2d, "src/core/icf/toon.ts"), "// edited toon\n");
+      const rendBefore = fs.readFileSync(path.join(proj2d, "src/core/icf/renderer.ts"), "utf8");
       const idxBefore = fs.readFileSync(path.join(proj2d, "src/core/icf/index.ts"), "utf8");
       expect(() =>
         execFileSync(process.execPath, [path.join(binDir, "icf-sync.mjs"), proj2d, "--no-three"], { stdio: "pipe" })
       ).toThrow();
       expect(fs.existsSync(path.join(proj2d, "src/core/icf/toon.ts"))).toBe(true);
+      expect(fs.readFileSync(path.join(proj2d, "src/core/icf/renderer.ts"), "utf8")).toBe(rendBefore);
       expect(fs.readFileSync(path.join(proj2d, "src/core/icf/index.ts"), "utf8")).toBe(idxBefore);
 
       execFileSync(process.execPath, [path.join(binDir, "icf-sync.mjs"), proj2d, "--no-three", "--force"]);
       expect(fs.existsSync(path.join(proj2d, "src/core/icf/toon.ts"))).toBe(false);
 
-      // Local edit guard in icf-sync refuses silent overwrite unless --force
+      // Local edit guard in icf-sync refuses silent overwrite unless --force, and --force restores clean contents
       fs.appendFileSync(path.join(proj2d, "src/core/icf/mobile.ts"), "// local edit\n");
       expect(() =>
         execFileSync(process.execPath, [path.join(binDir, "icf-sync.mjs"), proj2d, "--no-three"], { stdio: "pipe" })
       ).toThrow();
       execFileSync(process.execPath, [path.join(binDir, "icf-sync.mjs"), proj2d, "--no-three", "--force"]);
+      expect(fs.readFileSync(path.join(proj2d, "src/core/icf/mobile.ts"), "utf8")).not.toContain("// local edit");
     } finally {
       removeDirBottomUp(tmpRoot);
     }
