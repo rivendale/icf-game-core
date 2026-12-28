@@ -152,6 +152,22 @@ describe("InputController", () => {
     expect(input.isActionDown("jump")).toBe(false);
     expect(input.getPointerState().down).toBe(false);
 
+    // Editable inputs (e.g. search or roster textareas) must never trigger game shortcuts
+    const preventInInput = vi.fn();
+    win.emit("keydown", {
+      code: "Space",
+      target: { tagName: "INPUT", isContentEditable: false },
+      preventDefault: preventInInput,
+    });
+    expect(input.isActionDown("jump")).toBe(false);
+    expect(preventInInput).not.toHaveBeenCalled();
+
+    // Off-canvas HUD multi-touch release does not stick targetTouches on canvas
+    canvas.emit("touchstart", { target: canvas, touches: { length: 2 }, targetTouches: { length: 1 } });
+    expect(input.getTouchCount()).toBe(1);
+    canvas.emit("touchend", { target: canvas, touches: { length: 1 }, targetTouches: { length: 0 } });
+    expect(input.getTouchCount()).toBe(0);
+
     // Visibility hidden clears held state
     win.emit("keydown", { code: "KeyF" });
     canvas.emit("touchstart", { target: canvas, touches: { length: 2 } });
@@ -219,11 +235,16 @@ describe("InputController", () => {
       bindings: { forward: "KeyW", boost: "ShiftLeft" },
     });
 
-    input.remapKey("forward", "ShiftLeft");
+    expect(input.remapKey("forward", "ShiftLeft")).toBe(true);
     expect(input.getKeyForAction("forward")).toBe("ShiftLeft");
     expect(input.getKeyForAction("boost")).toBe("KeyW");
     expect(input.getActionForKey("ShiftLeft")).toBe("forward");
     expect(input.getActionForKey("KeyW")).toBe("boost");
+
+    // Attempting to remap an unbound action onto an already-bound key refuses cleanly without dropping
+    expect(input.remapKey("dash", "ShiftLeft")).toBe(false);
+    expect(input.getKeyForAction("forward")).toBe("ShiftLeft");
+    expect(input.getKeyForAction("dash")).toBeUndefined();
   });
 });
 
@@ -540,6 +561,8 @@ describe("toon & portalShell", () => {
     expect(devTune.set("gravity", 99)).toBe(true);
     expect(devTune.get("gravity", 0)).toBe(15);
     expect(devTune.set("gravity", -5)).toBe(true);
+    expect(devTune.get("gravity", 0)).toBe(1);
+    expect(devTune.set("gravity", "999" as unknown as number)).toBe(false);
     expect(devTune.get("gravity", 0)).toBe(1);
 
     const fakeWin: Record<string, unknown> = {};

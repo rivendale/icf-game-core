@@ -102,6 +102,22 @@ describe("@icf/game-core v0.2 extensions", () => {
     expect(updateBestRecord(45, 38, "min")).toEqual({ best: 38, improved: true });
     expect(updateBestRecord(38, 42, "min")).toEqual({ best: 38, improved: false });
     expect(updateBestRecord(10, 25, "max")).toEqual({ best: 25, improved: true });
+
+    const throwingStore = createVersionedSaveStore({
+      storageKey: "save:quota",
+      version: 1,
+      defaultData: () => ({ best: 7 }),
+      storage: {
+        getItem: () => {
+          throw new Error("SecurityError");
+        },
+        setItem: () => {
+          throw new Error("QuotaExceededError");
+        },
+      },
+    });
+    expect(throwingStore.load()).toEqual({ best: 7 });
+    expect(throwingStore.save({ best: 9 })).toBe(false);
   });
 
   it("detects CPU software renderers, calculates distance gain, and schedules procedural chimes cleanly", () => {
@@ -161,10 +177,12 @@ describe("@icf/game-core v0.2 extensions", () => {
     expect(buildJoinShareUrl("https://ridgecity.icf.games/", code)).toBe(
       `https://ridgecity.icf.games/?join=${code}`
     );
-    expect(buildWorldRelayWsUrl("https://icf-world-mp.example.workers.dev", "ridgecity", code)).toBe(
-      `wss://icf-world-mp.example.workers.dev/ws?game=ridgecity&room=${code}`
-    );
+    expect(
+      buildWorldRelayWsUrl("https://icf-world-mp.example.workers.dev", "ridgecity", code)
+    ).toBe(`wss://icf-world-mp.example.workers.dev/ws?game=ridgecity&room=${code}`);
+    expect(buildWorldRelayWsUrl("localhost:8787", "ridgecity", code)).toBeNull();
     expect(computeReconnectDelayMs(3, { baseMs: 500, maxMs: 10000, jitterRatio: 0 })).toBe(4000);
+    expect(computeReconnectDelayMs(10, { baseMs: 600, maxMs: 15000 }, () => 1)).toBe(15000);
     expect(new AdaptiveDprController({ devicePixelRatio: 0.75 }).getDpr()).toBeCloseTo(0.75, 5);
     expect(new AdaptiveDprController({ devicePixelRatio: 0.33 }).getDpr()).toBeCloseTo(0.33, 5);
     expect(new AdaptiveDprController({ devicePixelRatio: 1, minDpr: 1.5 }).getDpr()).toBe(1);
@@ -182,9 +200,10 @@ describe("@icf/game-core v0.2 extensions", () => {
     glitchCtrl.recordFrame(60);
     expect(glitchCtrl.getDpr()).toBe(2);
 
+    const epochMs = 1767000000123.5;
     const encoded = encodeWorldSnapshot({
       tick: 42,
-      serverTime: 123.5,
+      serverTime: epochMs,
       players: [
         { slotId: 2, x: 12.25, y: 0.5, z: -44.75, yaw: 1.5, speed: 18, mode: 1, vehicleKind: 3, colorIdx: 4, flags: 7 },
       ],
@@ -192,13 +211,14 @@ describe("@icf/game-core v0.2 extensions", () => {
     const decoded = decodeWorldSnapshot(encoded);
     expect(decoded).not.toBeNull();
     expect(decoded!.tick).toBe(42);
+    expect(decoded!.serverTime).toBe(epochMs);
     expect(decoded!.players[0]).toMatchObject({ slotId: 2, mode: 1, vehicleKind: 3, colorIdx: 4, flags: 7 });
     expect(decoded!.players[0]!.x).toBeCloseTo(12.25, 4);
     expect(decoded!.players[0]!.z).toBeCloseTo(-44.75, 4);
     expect(decodeWorldSnapshot(encoded.slice(0, 5))).toBeNull();
   });
 
-  it("scaffolds a valid game project via create-icf-game and verifies icf-qa leak scan", () => {
+  it("scaffolds 2D/3D projects cleanly, builds 2D without three, and enforces fail-closed QA leak checks", () => {
     const removeDirBottomUp = (dir: string) => {
       if (!fs.existsSync(dir)) return;
       for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
@@ -210,27 +230,61 @@ describe("@icf/game-core v0.2 extensions", () => {
     };
 
     const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "icf-core-cli-"));
-    const projDir = path.join(tmpRoot, "demo-game");
+    const proj2d = path.join(tmpRoot, "demo-2d");
+    const repoModules = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../node_modules");
     const binDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../bin");
     try {
       execFileSync(process.execPath, [
         path.join(binDir, "create-icf-game.mjs"),
-        projDir,
+        proj2d,
         "--name",
-        "demo-game",
+        "demo-2d",
+        "--title",
+        "</title><script>alert(1)</script>",
         "--mode",
         "2d",
       ]);
-      expect(fs.existsSync(path.join(projDir, "src/core/icf/index.ts"))).toBe(true);
-      expect(fs.existsSync(path.join(projDir, "src/core/icf/mobile.ts"))).toBe(true);
-      expect(fs.existsSync(path.join(projDir, ".github/workflows/ci.yml"))).toBe(true);
+      expect(fs.existsSync(path.join(proj2d, "src/core/icf/toon.ts"))).toBe(false);
+      expect(fs.readFileSync(path.join(proj2d, "index.html"), "utf8")).not.toContain("<script>alert(1)</script>");
+      expect(fs.readFileSync(path.join(proj2d, "src/core/icf/renderer.ts"), "utf8")).not.toContain('from "three"');
 
-      const qaOut = execFileSync(
+      // Link toolchain dependencies without three so 2D typecheck + Vite build prove zero three dependency
+      fs.symlinkSync(repoModules, path.join(proj2d, "node_modules"));
+      execFileSync(path.join(repoModules, ".bin/tsc"), ["--noEmit"], { cwd: proj2d });
+      execFileSync(path.join(repoModules, ".bin/vite"), ["build"], { cwd: proj2d });
+
+      const cleanQa = execFileSync(
         process.execPath,
-        [path.join(binDir, "icf-qa.mjs"), "--assert-no-qa-leak", path.join(projDir, "src")],
+        [path.join(binDir, "icf-qa.mjs"), "--assert-no-qa-leak", path.join(proj2d, "dist")],
         { encoding: "utf8" }
       );
-      expect(JSON.parse(qaOut).ok).toBe(true);
+      expect(JSON.parse(cleanQa).ok).toBe(true);
+
+      // Positive leak hit MUST exit non-zero
+      fs.writeFileSync(path.join(proj2d, "dist/leaked.js"), "window.__qaPose = () => {};\n");
+      expect(() =>
+        execFileSync(process.execPath, [
+          path.join(binDir, "icf-qa.mjs"),
+          "--assert-no-qa-leak",
+          path.join(proj2d, "dist"),
+        ])
+      ).toThrow();
+
+      // Missing leak directory MUST fail closed
+      expect(() =>
+        execFileSync(process.execPath, [
+          path.join(binDir, "icf-qa.mjs"),
+          "--assert-no-qa-leak",
+          path.join(tmpRoot, "does-not-exist"),
+        ])
+      ).toThrow();
+
+      // Local edit guard in icf-sync refuses silent overwrite unless --force
+      fs.appendFileSync(path.join(proj2d, "src/core/icf/mobile.ts"), "// local edit\n");
+      expect(() =>
+        execFileSync(process.execPath, [path.join(binDir, "icf-sync.mjs"), proj2d, "--no-three"])
+      ).toThrow();
+      execFileSync(process.execPath, [path.join(binDir, "icf-sync.mjs"), proj2d, "--no-three", "--force"]);
     } finally {
       removeDirBottomUp(tmpRoot);
     }

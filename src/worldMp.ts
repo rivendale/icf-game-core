@@ -1,6 +1,6 @@
 export const ROOM_CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 export const ROOM_CODE_RE = /^[ABCDEFGHJKLMNPQRSTUVWXYZ23456789]{6}$/;
-export const WORLD_SNAPSHOT_HEADER_BYTES = 11;
+export const WORLD_SNAPSHOT_HEADER_BYTES = 15;
 export const WORLD_SNAPSHOT_PLAYER_BYTES = 28;
 export const MAX_HUMANS_PER_ROOM = 32;
 
@@ -46,6 +46,14 @@ export function buildWorldRelayWsUrl(
   if (!normalized || !gameId) return null;
   try {
     const url = new URL(baseHttpOrWsUrl);
+    if (
+      url.protocol !== "http:" &&
+      url.protocol !== "https:" &&
+      url.protocol !== "ws:" &&
+      url.protocol !== "wss:"
+    ) {
+      return null;
+    }
     url.protocol = url.protocol === "http:" || url.protocol === "ws:" ? "ws:" : "wss:";
     url.pathname = "/ws";
     url.searchParams.set("game", gameId);
@@ -77,7 +85,7 @@ export function computeReconnectDelayMs(
   const exp = Math.min(maxMs, baseMs * Math.pow(factor, Math.max(0, attempt)));
   const jitterRatio = Math.max(0, Math.min(0.5, opts.jitterRatio ?? 0.2));
   const jitter = (random() * 2 - 1) * jitterRatio * exp;
-  return Math.max(baseMs, Math.round(exp + jitter));
+  return Math.min(maxMs, Math.max(baseMs, Math.round(exp + jitter)));
 }
 
 export interface BinaryPlayerFrame {
@@ -99,15 +107,15 @@ export interface BinaryWorldSnapshot {
   players: BinaryPlayerFrame[];
 }
 
-/** Encode a compact binary multiplayer snapshot (11B header + 28B/player). */
+/** Encode a compact binary multiplayer snapshot (15B Float64-time header + 28B/player). */
 export function encodeWorldSnapshot(snap: BinaryWorldSnapshot): Uint8Array {
   const count = Math.min(MAX_HUMANS_PER_ROOM, snap.players.length);
   const buf = new ArrayBuffer(WORLD_SNAPSHOT_HEADER_BYTES + count * WORLD_SNAPSHOT_PLAYER_BYTES);
   const view = new DataView(buf);
   view.setUint8(0, 1); // version
   view.setUint32(1, snap.tick >>> 0, true);
-  view.setFloat32(5, snap.serverTime, true);
-  view.setUint16(9, count, true);
+  view.setFloat64(5, snap.serverTime, true);
+  view.setUint16(13, count, true);
   for (let i = 0; i < count; i += 1) {
     const p = snap.players[i]!;
     const off = WORLD_SNAPSHOT_HEADER_BYTES + i * WORLD_SNAPSHOT_PLAYER_BYTES;
@@ -132,8 +140,8 @@ export function decodeWorldSnapshot(bytes: Uint8Array | ArrayBuffer): BinaryWorl
   const view = new DataView(u8.buffer, u8.byteOffset, u8.byteLength);
   if (view.getUint8(0) !== 1) return null;
   const tick = view.getUint32(1, true);
-  const serverTime = view.getFloat32(5, true);
-  const count = view.getUint16(9, true);
+  const serverTime = view.getFloat64(5, true);
+  const count = view.getUint16(13, true);
   if (!Number.isFinite(serverTime) || count > MAX_HUMANS_PER_ROOM) return null;
   if (u8.byteLength < WORLD_SNAPSHOT_HEADER_BYTES + count * WORLD_SNAPSHOT_PLAYER_BYTES) return null;
   const players: BinaryPlayerFrame[] = [];

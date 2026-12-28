@@ -2,8 +2,8 @@
 /**
  * Shared headless Playwright QA runner for ICF Games & static web builds.
  * Checks desktop + mobile portrait/compact/landscape viewports, console/page errors,
- * horizontal overflow, >=44px touch targets, min text size, canvas rendering, and
- * optional built-bundle __qa / __GAME__ leak scanning.
+ * horizontal overflow against target viewport width, >=44px touch targets, min text size,
+ * real rendered canvas pixel buffer, and fail-closed built-bundle __qa / __GAME__ scanning.
  */
 import http from "node:http";
 import fs from "node:fs";
@@ -11,6 +11,14 @@ import path from "node:path";
 import { createRequire } from "node:module";
 
 const require = createRequire(import.meta.url);
+
+function requireValue(argv, idx, flag) {
+  const val = argv[idx];
+  if (val === undefined || val === "") {
+    throw new Error(`Flag ${flag} requires a non-empty value`);
+  }
+  return val;
+}
 
 function parseArgs(argv) {
   const args = {
@@ -30,17 +38,17 @@ function parseArgs(argv) {
   for (let i = 0; i < argv.length; i += 1) {
     const k = argv[i];
     if (k === "--help" || k === "-h") args.help = true;
-    else if (k === "--url") args.url = argv[++i] ?? "";
-    else if (k === "--dist") args.dist = argv[++i] ?? "";
-    else if (k === "--out") args.out = argv[++i] ?? "";
-    else if (k === "--wait-ms") args.waitMs = Number(argv[++i] ?? 700);
+    else if (k === "--url") args.url = requireValue(argv, ++i, k);
+    else if (k === "--dist") args.dist = requireValue(argv, ++i, k);
+    else if (k === "--out") args.out = requireValue(argv, ++i, k);
+    else if (k === "--wait-ms") args.waitMs = Number(requireValue(argv, ++i, k));
     else if (k === "--canvas") args.canvas = true;
-    else if (k === "--touch-selector") args.touchSelector = argv[++i] ?? "";
-    else if (k === "--hud-selector") args.hudSelector = argv[++i] ?? "";
-    else if (k === "--min-font-selector") args.minFontSelector = argv[++i] ?? "";
-    else if (k === "--min-font-px") args.minFontPx = Number(argv[++i] ?? 16);
-    else if (k === "--assert-no-qa-leak") args.assertNoQaLeak = argv[++i] ?? "";
-    else if (k === "--click-selector") args.clickSelector = argv[++i] ?? "";
+    else if (k === "--touch-selector") args.touchSelector = requireValue(argv, ++i, k);
+    else if (k === "--hud-selector") args.hudSelector = requireValue(argv, ++i, k);
+    else if (k === "--min-font-selector") args.minFontSelector = requireValue(argv, ++i, k);
+    else if (k === "--min-font-px") args.minFontPx = Number(requireValue(argv, ++i, k));
+    else if (k === "--assert-no-qa-leak") args.assertNoQaLeak = requireValue(argv, ++i, k);
+    else if (k === "--click-selector") args.clickSelector = requireValue(argv, ++i, k);
     else throw new Error(`Unknown flag: ${k}`);
   }
   return args;
@@ -61,43 +69,76 @@ const MIME = {
 };
 
 function scanDirForQaLeak(dir) {
+  const root = path.resolve(dir);
+  if (!fs.existsSync(root) || !fs.statSync(root).isDirectory()) {
+    throw new Error(`QA leak scan directory does not exist: ${root}`);
+  }
+  let scannedFiles = 0;
   const hits = [];
-  const stack = [path.resolve(dir)];
+  const stack = [root];
   while (stack.length > 0) {
     const cur = stack.pop();
-    if (!cur || !fs.existsSync(cur)) continue;
+    if (!cur) continue;
     for (const ent of fs.readdirSync(cur, { withFileTypes: true })) {
       const full = path.join(cur, ent.name);
       if (ent.isDirectory()) {
         stack.push(full);
       } else if (/\.(js|mjs|html)$/i.test(ent.name)) {
+        scannedFiles += 1;
         const text = fs.readFileSync(full, "utf8");
         if (/__qa[A-Za-z0-9_]*|window\.__GAME__/.test(text)) {
-          hits.push(path.relative(dir, full));
+          hits.push(path.relative(root, full));
         }
       }
     }
   }
-  return hits;
+  if (scannedFiles === 0) {
+    throw new Error(`QA leak scan found zero .js/.mjs/.html files in ${root}`);
+  }
+  return { hits, scannedFiles };
 }
 
 function startStaticServer(rootDir) {
-  const root = path.resolve(rootDir);
+  const rawRoot = path.resolve(rootDir);
+  if (!fs.existsSync(rawRoot) || !fs.statSync(rawRoot).isDirectory()) {
+    return Promise.reject(new Error(`Static root does not exist: ${rawRoot}`));
+  }
+  const rootReal = fs.realpathSync(rawRoot);
   return new Promise((resolve, reject) => {
     const server = http.createServer((req, res) => {
-      const reqPath = decodeURIComponent((req.url ?? "/").split("?")[0]);
+      let reqPath;
+      try {
+        reqPath = decodeURIComponent((req.url ?? "/").split("?")[0]);
+      } catch {
+        res.writeHead(400);
+        res.end("Bad Request");
+        return;
+      }
       const safeRel = path.normalize(reqPath).replace(/^(\.\.[/\\])+/, "");
-      let target = path.join(root, safeRel === "/" ? "index.html" : safeRel);
-      if (!target.startsWith(root)) {
+      let target = path.join(rootReal, safeRel === "/" ? "index.html" : safeRel);
+      if (!target.startsWith(rootReal + path.sep) && target !== rootReal) {
         res.writeHead(403);
         res.end("Forbidden");
         return;
       }
-      if (fs.existsSync(target) && fs.statSync(target).isDirectory()) {
-        target = path.join(target, "index.html");
+      if (fs.existsSync(target)) {
+        try {
+          const st = fs.statSync(target);
+          if (st.isDirectory()) target = path.join(target, "index.html");
+        } catch {
+          res.writeHead(500);
+          res.end("Stat failed");
+          return;
+        }
       }
       if (!fs.existsSync(target)) {
-        const fallback = path.join(root, "index.html");
+        // Return genuine 404 for asset/extension URLs so missing JS/CSS/GLB/PNG fails loudly.
+        if (path.extname(safeRel) !== "") {
+          res.writeHead(404);
+          res.end("Not Found");
+          return;
+        }
+        const fallback = path.join(rootReal, "index.html");
         if (!fs.existsSync(fallback)) {
           res.writeHead(404);
           res.end("Not Found");
@@ -105,9 +146,27 @@ function startStaticServer(rootDir) {
         }
         target = fallback;
       }
-      const ext = path.extname(target).toLowerCase();
+      let realTarget;
+      try {
+        realTarget = fs.realpathSync(target);
+      } catch {
+        res.writeHead(404);
+        res.end("Not Found");
+        return;
+      }
+      if (!realTarget.startsWith(rootReal + path.sep) && realTarget !== rootReal) {
+        res.writeHead(403);
+        res.end("Forbidden");
+        return;
+      }
+      const ext = path.extname(realTarget).toLowerCase();
       res.writeHead(200, { "Content-Type": MIME[ext] ?? "application/octet-stream" });
-      fs.createReadStream(target).pipe(res);
+      const stream = fs.createReadStream(realTarget);
+      stream.on("error", () => {
+        if (!res.headersSent) res.writeHead(500);
+        res.end();
+      });
+      stream.pipe(res);
     });
     server.on("error", reject);
     server.listen(0, "127.0.0.1", () => {
@@ -134,27 +193,42 @@ async function resolvePlaywright() {
       // try next
     }
   }
-  throw new Error("Could not locate playwright module. Pass node_modules containing playwright.");
+  throw new Error("Could not locate playwright module. Install playwright or set ICF_PLAYWRIGHT_PATH.");
 }
 
 async function main() {
-  const args = parseArgs(process.argv.slice(2));
-  if (args.help || (!args.url && !args.dist && !args.assertNoQaLeak)) {
+  let args;
+  try {
+    args = parseArgs(process.argv.slice(2));
+  } catch (err) {
+    console.error(String(err));
+    process.exit(1);
+  }
+  if (args.help) {
     console.log(
       "Usage: icf-qa (--url <url> | --dist <dir>) [--canvas] [--touch-selector <css>] [--hud-selector <css>] [--min-font-selector <css>] [--min-font-px 16] [--click-selector <css>] [--assert-no-qa-leak <dist>] [--out <dir>]"
     );
     process.exit(0);
   }
+  if (!args.url && !args.dist && !args.assertNoQaLeak) {
+    console.error("Missing required target: pass --url, --dist, or --assert-no-qa-leak.");
+    process.exit(1);
+  }
 
-  let leakHits = [];
+  let leakScan = { hits: [], scannedFiles: 0 };
   if (args.assertNoQaLeak) {
-    leakHits = scanDirForQaLeak(args.assertNoQaLeak);
-    if (leakHits.length > 0) {
-      console.error(JSON.stringify({ ok: false, stage: "qa-leak-scan", files: leakHits }, null, 2));
+    try {
+      leakScan = scanDirForQaLeak(args.assertNoQaLeak);
+    } catch (err) {
+      console.error(JSON.stringify({ ok: false, stage: "qa-leak-scan", error: String(err) }, null, 2));
+      process.exit(1);
+    }
+    if (leakScan.hits.length > 0) {
+      console.error(JSON.stringify({ ok: false, stage: "qa-leak-scan", ...leakScan }, null, 2));
       process.exit(1);
     }
     if (!args.url && !args.dist) {
-      console.log(JSON.stringify({ ok: true, stage: "qa-leak-scan", files: [] }, null, 2));
+      console.log(JSON.stringify({ ok: true, stage: "qa-leak-scan", ...leakScan }, null, 2));
       process.exit(0);
     }
   }
@@ -221,32 +295,69 @@ async function main() {
 
       await page.goto(targetUrl, { waitUntil: "domcontentloaded", timeout: 20000 });
       await page.waitForTimeout(args.waitMs);
+
+      let clickFound = true;
       if (args.clickSelector) {
         const btn = page.locator(args.clickSelector).first();
-        if (await btn.count()) {
+        if (!(await btn.count())) {
+          clickFound = false;
+        } else {
           await btn.click();
           await page.waitForTimeout(400);
         }
       }
 
+      let canvasScreenshotBytes = 0;
+      if (args.canvas) {
+        const canvasLoc = page.locator("canvas").first();
+        if (await canvasLoc.count()) {
+          const shot = await canvasLoc.screenshot();
+          canvasScreenshotBytes = shot.byteLength;
+        }
+      }
+
       const metrics = await page.evaluate(
-        ({ checkCanvas, touchSel, hudSel, fontSel, minFontPx }) => {
-          const overflowX = document.documentElement.scrollWidth > window.innerWidth + 1;
-          let canvasOk = true;
+        ({ expectedW, checkCanvas, touchSel, hudSel, fontSel, minFontPx }) => {
+          const overflowX = document.documentElement.scrollWidth > expectedW + 1;
+          let canvasBoxOk = true;
+          let canvasPainted = true;
           if (checkCanvas) {
             const c = document.querySelector("canvas");
-            if (!c) canvasOk = false;
-            else {
+            if (!c) {
+              canvasBoxOk = false;
+              canvasPainted = false;
+            } else {
               const r = c.getBoundingClientRect();
-              canvasOk = r.width >= 32 && r.height >= 32;
+              canvasBoxOk = r.width >= 32 && r.height >= 32 && c.width >= 32 && c.height >= 32;
+              const ctx2d = c.getContext("2d");
+              if (ctx2d) {
+                const sample = ctx2d.getImageData(
+                  0,
+                  0,
+                  Math.min(16, c.width),
+                  Math.min(16, c.height)
+                ).data;
+                let anyAlpha = false;
+                for (let i = 3; i < sample.length; i += 4) {
+                  if (sample[i] > 0) {
+                    anyAlpha = true;
+                    break;
+                  }
+                }
+                canvasPainted = anyAlpha;
+              }
             }
           }
           const touchIssues = [];
           const hudRects = hudSel
             ? [...document.querySelectorAll(hudSel)].map((el) => el.getBoundingClientRect())
             : [];
+          let touchMatched = 0;
           if (touchSel) {
-            for (const el of document.querySelectorAll(touchSel)) {
+            const matched = document.querySelectorAll(touchSel);
+            touchMatched = matched.length;
+            if (matched.length === 0) touchIssues.push("missing-selector");
+            for (const el of matched) {
               const r = el.getBoundingClientRect();
               if (r.width === 0 && r.height === 0) continue;
               if (r.width < 44 || r.height < 44) {
@@ -261,16 +372,22 @@ async function main() {
           }
           const smallFonts = [];
           if (fontSel) {
-            for (const el of document.querySelectorAll(fontSel)) {
-              const fsPx = Number.parseFloat(getComputedStyle(el).fontSize);
-              if (Number.isFinite(fsPx) && fsPx < minFontPx) {
-                smallFonts.push(fsPx);
+            const fontEls = document.querySelectorAll(fontSel);
+            if (fontEls.length === 0) {
+              smallFonts.push(-1);
+            } else {
+              for (const el of fontEls) {
+                const fsPx = Number.parseFloat(getComputedStyle(el).fontSize);
+                if (Number.isFinite(fsPx) && fsPx < minFontPx) {
+                  smallFonts.push(fsPx);
+                }
               }
             }
           }
-          return { overflowX, canvasOk, touchIssues, smallFonts };
+          return { overflowX, canvasBoxOk, canvasPainted, touchMatched, touchIssues, smallFonts };
         },
         {
+          expectedW: vp.width,
           checkCanvas: args.canvas,
           touchSel: vp.hasTouch ? args.touchSelector : "",
           hudSel: args.hudSelector,
@@ -279,6 +396,7 @@ async function main() {
         }
       );
 
+      const canvasOk = !args.canvas || (metrics.canvasBoxOk && metrics.canvasPainted && canvasScreenshotBytes > 100);
       if (args.out) {
         fs.mkdirSync(args.out, { recursive: true });
         await page.screenshot({ path: path.join(args.out, `${vp.name}.png`) });
@@ -289,19 +407,25 @@ async function main() {
         viewport: vp.name,
         consoleErrors,
         pageErrors,
-        ...metrics,
+        clickFound,
+        overflowX: metrics.overflowX,
+        canvasOk,
+        canvasScreenshotBytes,
+        touchIssues: metrics.touchIssues,
+        smallFonts: metrics.smallFonts,
         ok:
           consoleErrors.length === 0 &&
           pageErrors.length === 0 &&
+          clickFound &&
           !metrics.overflowX &&
-          metrics.canvasOk &&
+          canvasOk &&
           metrics.touchIssues.length === 0 &&
           metrics.smallFonts.length === 0,
       });
     }
 
     const allOk = report.every((r) => r.ok);
-    console.log(JSON.stringify({ ok: allOk, url: targetUrl, leakHits, report }, null, 2));
+    console.log(JSON.stringify({ ok: allOk, url: targetUrl, leakScan, report }, null, 2));
     await cleanup();
     process.exit(allOk ? 0 : 1);
   } catch (err) {

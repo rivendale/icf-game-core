@@ -81,6 +81,7 @@ export class TuneRegistry {
     if (!this.enabled) return false;
     const existing = this.entries.get(key);
     if (!existing) return false;
+    if (typeof value !== typeof existing.value) return false;
     let nextValue: unknown = value;
     if (typeof nextValue === "number") {
       if (!Number.isFinite(nextValue)) return false;

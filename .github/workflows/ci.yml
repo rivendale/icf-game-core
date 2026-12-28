@@ -22,9 +22,15 @@ jobs:
       - run: npm run typecheck
       - run: npm test
       - run: npm run build
-      - name: Verify clean-room and zero QA leak in dist
+      - name: Verify consumer starter builds (3D & 2D) have zero __qa/__GAME__ hooks in dist
         run: |
-          if grep -rnE "__qa[A-Za-z0-9_]*|window\.__GAME__" dist/; then
-            echo "Found forbidden debug hook in dist/"
-            exit 1
-          fi
+          TMP_WORK=$(mktemp -d)
+          node bin/create-icf-game.mjs "$TMP_WORK/app3d" --name app3d --mode 3d
+          ln -s "$PWD/node_modules" "$TMP_WORK/app3d/node_modules"
+          npm --prefix "$TMP_WORK/app3d" run build
+          node bin/icf-qa.mjs --assert-no-qa-leak "$TMP_WORK/app3d/dist"
+          node bin/create-icf-game.mjs "$TMP_WORK/app2d" --name app2d --mode 2d
+          ln -s "$PWD/node_modules" "$TMP_WORK/app2d/node_modules"
+          npm --prefix "$TMP_WORK/app2d" run build
+          node bin/icf-qa.mjs --assert-no-qa-leak "$TMP_WORK/app2d/dist"
+          rm -r "$TMP_WORK"

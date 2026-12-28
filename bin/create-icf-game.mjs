@@ -9,19 +9,39 @@ import path from "node:path";
 import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
+function escapeHtml(text) {
+  return String(text)
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;")
+    .replaceAll("'", "&#39;");
+}
+
 function parseArgs(argv) {
   const out = { dir: "", name: "", title: "", mode: "3d" };
   for (let i = 0; i < argv.length; i += 1) {
     const a = argv[i];
     if (a === "--name") out.name = argv[++i] ?? "";
     else if (a === "--title") out.title = argv[++i] ?? "";
-    else if (a === "--mode") out.mode = argv[++i] ?? "3d";
+    else if (a === "--mode") out.mode = (argv[++i] ?? "").toLowerCase();
     else if (!a.startsWith("--") && !out.dir) out.dir = a;
     else throw new Error(`Unknown arg: ${a}`);
   }
-  if (!out.dir) throw new Error("Usage: create-icf-game <target-dir> [--name slug] [--title Title] [--mode 3d|2d]");
-  if (!out.name) out.name = path.basename(path.resolve(out.dir)).toLowerCase().replace(/[^a-z0-9-]+/g, "-");
-  if (!out.title) out.title = out.name.replace(/-/g, " ").replace(/\b\w/g, (c) => c.toUpperCase());
+  if (!out.dir) {
+    throw new Error(
+      "Usage: create-icf-game <target-dir> [--name slug] [--title Title] [--mode 3d|2d]"
+    );
+  }
+  if (out.mode !== "3d" && out.mode !== "2d") {
+    throw new Error(`Invalid --mode "${out.mode}": expected "3d" or "2d".`);
+  }
+  if (!out.name) {
+    out.name = path.basename(path.resolve(out.dir)).toLowerCase().replace(/[^a-z0-9-]+/g, "-");
+  }
+  if (!out.title) {
+    out.title = out.name.replace(/-/g, " ").replace(/\b\w/g, (c) => c.toUpperCase());
+  }
   return out;
 }
 
@@ -37,6 +57,7 @@ function main() {
     throw new Error(`Target directory is non-empty: ${root}`);
   }
   const syncBin = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "icf-sync.mjs");
+  const safeTitle = escapeHtml(cfg.title);
 
   const deps = cfg.mode === "3d" ? { three: "0.188.0" } : {};
   const devDeps = {
@@ -98,11 +119,12 @@ function main() {
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-  <title>${cfg.title} — ICF Games</title>
-  <meta name="description" content="${cfg.title} — playable browser game by ICF Games." />
-  <meta property="og:title" content="${cfg.title}" />
+  <title>${safeTitle} — ICF Games</title>
+  <meta name="description" content="${safeTitle} — playable browser game by ICF Games." />
+  <meta property="og:title" content="${safeTitle}" />
   <meta property="og:type" content="website" />
   <meta name="twitter:card" content="summary_large_image" />
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
   <link rel="manifest" href="/site.webmanifest" />
 </head>
 <body style="margin:0;overflow:hidden;background:#0e141b;color:#f4f1ea;font-family:system-ui,sans-serif">
@@ -114,6 +136,11 @@ function main() {
 </body>
 </html>
 `
+  );
+
+  write(
+    path.join(root, "public/favicon.svg"),
+    `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" rx="12" fill="#0e141b"/><path d="M18 46 32 14l14 32-14-8z" fill="#e5a93c"/></svg>\n`
   );
 
   write(
@@ -134,11 +161,11 @@ function main() {
 
   write(
     path.join(root, "public/privacy.html"),
-    `<!doctype html><html lang="en"><meta charset="utf-8"><title>Privacy — ${cfg.title}</title><h1>Privacy Policy</h1><p>ICF Games titles run locally in your browser without behavioral ad trackers.</p></html>\n`
+    `<!doctype html><html lang="en"><meta charset="utf-8"><title>Privacy — ${safeTitle}</title><h1>Privacy Policy</h1><p>ICF Games titles run locally in your browser without behavioral ad trackers.</p></html>\n`
   );
   write(
     path.join(root, "public/tos.html"),
-    `<!doctype html><html lang="en"><meta charset="utf-8"><title>Terms — ${cfg.title}</title><h1>Terms of Service</h1><p>Provided as-is by ICF Games.</p></html>\n`
+    `<!doctype html><html lang="en"><meta charset="utf-8"><title>Terms — ${safeTitle}</title><h1>Terms of Service</h1><p>Provided as-is by ICF Games.</p></html>\n`
   );
 
   const mainTs =
@@ -215,7 +242,7 @@ requestAnimationFrame(loop);
     `import { describe, expect, it } from "vitest";
 import { VirtualStickController, createLegalLinks, createVersionedSaveStore, distanceAttenuatedGain } from "../src/core/icf/index.js";
 
-describe("${cfg.name} core starter", () => {
+describe(${JSON.stringify(cfg.name + " core starter")}, () => {
   it("provides COPPA-safe links, stick clamping, attenuation, and save fallback", () => {
     expect(createLegalLinks().trackingEnabled).toBe(false);
     const stick = new VirtualStickController({ radiusPx: 40 });
@@ -244,21 +271,27 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@b4ffde65f46336ab88eb53be808477a3936bae11 # v4.1.1
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
-      - uses: actions/setup-node@60edb5dd545a775178f52524783378180af0d1f8 # v4.0.2
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: "22"
-          cache: npm
-      - run: npm ci
+      - name: Install dependencies
+        run: |
+          if [ -f package-lock.json ]; then
+            npm ci
+          else
+            npm install --no-audit --no-fund
+          fi
       - run: npm run typecheck
       - run: npm test
       - run: npm run build
 `
   );
 
-  execFileSync(process.execPath, [syncBin, root], { stdio: "inherit" });
+  const syncArgs = cfg.mode === "2d" ? [syncBin, root, "--no-three"] : [syncBin, root];
+  execFileSync(process.execPath, syncArgs, { stdio: "inherit" });
   console.log(JSON.stringify({ ok: true, dir: root, mode: cfg.mode }));
 }
 

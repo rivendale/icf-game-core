@@ -1,6 +1,7 @@
 export interface KeyEventLike {
   code: string;
   repeat?: boolean;
+  target?: { tagName?: string; isContentEditable?: boolean } | null;
   preventDefault?: () => void;
 }
 
@@ -16,6 +17,7 @@ export interface PointerEventLike {
 export interface TouchEventLike {
   target: unknown;
   touches?: { length: number };
+  targetTouches?: { length: number };
 }
 
 export interface EventSourceLike {
@@ -144,27 +146,28 @@ export class InputController {
   }
 
   /**
-   * Swap-safe remap: if `newCode` is currently bound to another action, that action
-   * receives `action`'s previous key so bindings never collide or vanish.
+   * Swap-safe remap: if `newCode` is currently bound to another action, swaps the
+   * two bindings. Refuses (`false`) when `action` has no prior key and `newCode`
+   * is already taken, so an existing binding never silently vanishes.
    */
-  remapKey(action: string, newCode: string): void {
+  remapKey(action: string, newCode: string): boolean {
     const oldCode = this.actionToKey.get(action);
-    if (oldCode === newCode) return;
+    if (oldCode === newCode) return true;
 
     const displacedAction = this.keyToAction.get(newCode);
     if (displacedAction !== undefined && displacedAction !== action) {
-      if (oldCode !== undefined) {
-        this.actionToKey.set(displacedAction, oldCode);
-        this.keyToAction.set(oldCode, displacedAction);
-      } else {
-        this.actionToKey.delete(displacedAction);
+      if (oldCode === undefined) {
+        return false;
       }
+      this.actionToKey.set(displacedAction, oldCode);
+      this.keyToAction.set(oldCode, displacedAction);
     } else if (oldCode !== undefined) {
       this.keyToAction.delete(oldCode);
     }
 
     this.actionToKey.set(action, newCode);
     this.keyToAction.set(newCode, action);
+    return true;
   }
 
   getKeyForAction(action: string): string | undefined {
@@ -212,8 +215,15 @@ export class InputController {
     this.pointer.activePointerId = null;
   }
 
+  private isEditableTarget(target: KeyEventLike["target"]): boolean {
+    if (!target || typeof target !== "object") return false;
+    if (target.isContentEditable) return true;
+    const tag = typeof target.tagName === "string" ? target.tagName.toUpperCase() : "";
+    return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT";
+  }
+
   readonly handleKeyDown = (ev: KeyEventLike): void => {
-    if (this.paused || !ev.code) return;
+    if (this.paused || !ev.code || this.isEditableTarget(ev.target)) return;
     if (
       this.preventDefault &&
       NAVIGATION_KEY_CODES.has(ev.code) &&
@@ -275,11 +285,13 @@ export class InputController {
   readonly handleTouchStart = (ev: TouchEventLike): void => {
     if (this.paused) return;
     if (this.canvas !== null && ev.target !== this.canvas) return;
-    this.touchCount = ev.touches?.length ?? 1;
+    const list = ev.targetTouches ?? ev.touches;
+    this.touchCount = list ? list.length : 1;
   };
 
   readonly handleTouchEnd = (ev: TouchEventLike): void => {
-    this.touchCount = ev.touches?.length ?? 0;
+    const list = ev.targetTouches ?? ev.touches;
+    this.touchCount = list ? list.length : 0;
   };
 
   readonly handleBlur = (): void => {
