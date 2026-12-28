@@ -626,20 +626,27 @@ describe("StudioAudioEngine", () => {
     expect(engine.playBuffer({ duration: 0.1 })).toBeNull();
     expect(mock.createdSources).toHaveLength(0);
 
-    // Interrupted or rejected resume() must not report unlocked
+    // Interrupted or rejected resume() must not report unlocked, including resolved non-running states
     mock.ctx.state = "interrupted";
     mock.ctx.resume = async () => {
       throw new Error("blocked");
     };
     expect(await engine.unlock()).toBe(false);
     expect(engine.isUnlocked()).toBe(false);
+    expect(target.listenerCount("pointerup")).toBe(1);
 
-    // Running state unlocks and clears listeners
+    mock.ctx.resume = async () => {};
+    expect(await engine.unlock()).toBe(false);
+    expect(engine.isUnlocked()).toBe(false);
+    expect(target.listenerCount("pointerup")).toBe(1);
+
+    // Running state unlocks and clears listeners, and getBusNode("action") exposes mix/mute bus
     mock.ctx.resume = async () => {
       mock.ctx.state = "running";
     };
     expect(await engine.unlock()).toBe(true);
     expect(engine.isUnlocked()).toBe(true);
+    expect(engine.getBusNode("action")).toBe(mock.createdGains[1]);
     for (const ev of ["pointerup", "touchend", "click", "pointerdown", "keydown"]) {
       expect(target.listenerCount(ev)).toBe(0);
     }
@@ -729,6 +736,13 @@ describe("toon & portalShell", () => {
     expect(prodTune.register("gravity", 9.8)).toBe(9.8);
     expect(prodTune.set("gravity", 20)).toBe(false);
     expect(prodTune.snapshot()).toEqual({});
+
+    const noParamTune = new TuneRegistry({ isDev: true, search: "" });
+    expect(noParamTune.enabled).toBe(false);
+    expect(noParamTune.set("gravity", 20)).toBe(false);
+    const zeroParamTune = new TuneRegistry({ isDev: true, search: "?tune=0" });
+    expect(zeroParamTune.enabled).toBe(false);
+    expect(zeroParamTune.set("gravity", 20)).toBe(false);
 
     const devTune = new TuneRegistry({ isDev: true, search: "?tune=1" });
     expect(devTune.enabled).toBe(true);

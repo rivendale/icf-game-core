@@ -221,12 +221,13 @@ function inspectPngBuffer(buf) {
     }
     for (let px = 0; px < width; px += 1) {
       const idx = px * bpp;
+      const al = bpp === 4 ? curr[idx + 3] : 255;
+      if (al !== 255) continue;
+      opaquePixels += 1;
       const r = curr[idx];
       const g = curr[idx + 1];
       const bl = curr[idx + 2];
-      const al = bpp === 4 ? curr[idx + 3] : 255;
-      if (al > 0) opaquePixels += 1;
-      colors.add(`${r},${g},${bl},${al}`);
+      colors.add(`${r},${g},${bl}`);
       if (colors.size >= 8 && opaquePixels > 0) {
         return { painted: true, distinctColors: colors.size };
       }
@@ -475,12 +476,13 @@ async function main() {
             const cst = getComputedStyle(target);
             const visible =
               cst.display !== "none" &&
-              cst.visibility !== "hidden" &&
+              cst.visibility === "visible" &&
               Number.parseFloat(cst.opacity) > 0;
             if (!visible) return { visible: false };
             const saved = new Map();
             for (const el of document.querySelectorAll("*")) {
               saved.set(el, el.getAttribute("style"));
+              el.style.setProperty("transition", "none", "important");
               if (el !== target) {
                 el.style.setProperty("visibility", "hidden", "important");
               }
@@ -499,6 +501,7 @@ async function main() {
             }
             window.__icfQaSavedStyles = [...saved.entries()];
             const st = target.style;
+            st.setProperty("transition", "none", "important");
             st.setProperty("visibility", "visible", "important");
             st.setProperty("background", "transparent", "important");
             st.setProperty("background-image", "none", "important");
@@ -552,6 +555,15 @@ async function main() {
           const hudEls = hudSel ? [...document.querySelectorAll(hudSel)] : [];
           const hudMissing = Boolean(hudSel) && hudEls.length === 0;
           const hudRects = hudEls.map((el) => el.getBoundingClientRect());
+          const hasFixedOrStickyAncestor = (el) => {
+            let cur = el;
+            while (cur && cur.nodeType === 1) {
+              const p = getComputedStyle(cur).position;
+              if (p === "fixed" || p === "sticky") return true;
+              cur = cur.parentElement;
+            }
+            return false;
+          };
           if (touchSel) {
             const matched = document.querySelectorAll(touchSel);
             let visibleCount = 0;
@@ -562,13 +574,13 @@ async function main() {
                 r.width === 0 ||
                 r.height === 0 ||
                 st.display === "none" ||
-                st.visibility === "hidden" ||
+                st.visibility !== "visible" ||
                 Number.parseFloat(st.opacity) === 0
               ) {
                 continue;
               }
               visibleCount += 1;
-              if (st.position === "fixed" || st.position === "sticky") {
+              if (hasFixedOrStickyAncestor(el)) {
                 const clipW = Math.min(expectedW, r.right) - Math.max(0, r.left);
                 const clipH = Math.min(window.innerHeight, r.bottom) - Math.max(0, r.top);
                 if (clipW < 44 || clipH < 44) {
@@ -579,7 +591,9 @@ async function main() {
                 touchIssues.push(`small:${Math.round(r.width)}x${Math.round(r.height)}`);
               }
               for (const h of hudRects) {
-                if (r.left < h.right && r.right > h.left && r.top < h.bottom && r.bottom > h.top) {
+                const ow = Math.min(r.right, h.right) - Math.max(r.left, h.left);
+                const oh = Math.min(r.bottom, h.bottom) - Math.max(r.top, h.top);
+                if (ow > 0 && oh > 0) {
                   touchIssues.push("overlap-hud");
                 }
               }

@@ -89,8 +89,9 @@ export class AdaptiveDprController {
   }
 
   private clampDpr(dpr: number): number {
-    const valid = Number.isFinite(dpr) ? dpr : this.maxDpr;
-    return Math.min(this.maxDpr, Math.max(this.minDpr, Math.round(valid * 100) / 100));
+    if (!Number.isFinite(dpr) || dpr >= this.maxDpr) return this.maxDpr;
+    if (dpr <= this.minDpr) return this.minDpr;
+    return Math.min(this.maxDpr, Math.max(this.minDpr, Math.round(dpr * 100) / 100));
   }
 
   getDpr(): number {

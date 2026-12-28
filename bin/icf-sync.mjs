@@ -27,6 +27,9 @@ function sha256(text) {
   return crypto.createHash("sha256").update(text, "utf8").digest("hex");
 }
 
+const NO_THREE_FORBIDDEN_RE =
+  /(?:\bfrom\s+|import\s*\(?\s*|require\s*\(\s*)["'](?:three(?:\/[^"']*)?|\.\/toon(?:\.(?:js|ts))?)["']/;
+
 function stripThreeFromRenderer(raw) {
   const target = 'import { ACESFilmicToneMapping, type ToneMapping } from "three";';
   if (!raw.includes(target)) {
@@ -36,19 +39,19 @@ function stripThreeFromRenderer(raw) {
     target,
     "const ACESFilmicToneMapping = 4;\ntype ToneMapping = number;"
   );
-  if (/(?:\bfrom\s+|import\s+)["']three(?:\/[^"']*)?["']/.test(stripped)) {
+  if (NO_THREE_FORBIDDEN_RE.test(stripped)) {
     throw new Error("icf-sync: stripThreeFromRenderer left a residual Three import in renderer.ts");
   }
   return stripped;
 }
 
 function stripToonFromIndex(raw) {
-  const re = /\nexport\s+(?:\{[^}]*\}|\*)\s+from\s+["']\.\/toon\.(?:js|ts)["'];?\n?/;
+  const re = /\nexport\s+(?:\{[^}]*\}|\*)\s+from\s+["']\.\/toon(?:\.(?:js|ts))?["'];?\n?/;
   if (!re.test(raw)) {
     throw new Error("icf-sync: stripToonFromIndex failed to find toon export in index.ts");
   }
   const stripped = raw.replace(re, "\n");
-  if (/["']\.\/toon\.(?:js|ts)["']/.test(stripped)) {
+  if (NO_THREE_FORBIDDEN_RE.test(stripped)) {
     throw new Error("icf-sync: stripToonFromIndex left a residual toon reference in index.ts");
   }
   return stripped;
@@ -122,27 +125,6 @@ function main() {
   for (const d of [srcSub, coreSub, outDir]) {
     assertNotSymlink(d);
   }
-  fs.mkdirSync(repoAbs, { recursive: true });
-  const repoReal = fs.realpathSync(repoAbs);
-  const createdDirs = [];
-  const ensureTrackedDir = (dirPath) => {
-    const missing = [];
-    let cur = dirPath;
-    while (!fs.existsSync(cur)) {
-      missing.push(cur);
-      const parent = path.dirname(cur);
-      if (parent === cur) break;
-      cur = parent;
-    }
-    if (missing.length > 0) {
-      fs.mkdirSync(dirPath, { recursive: true });
-      for (let i = missing.length - 1; i >= 0; i -= 1) {
-        createdDirs.push(missing[i]);
-      }
-    }
-  };
-  ensureTrackedDir(outDir);
-  assertContainedRealPath(repoReal, outDir);
 
   const manifestPath = path.join(outDir, ".icf-manifest.json");
   assertNotSymlink(manifestPath);
@@ -162,6 +144,9 @@ function main() {
     const content = tsExt
       ? raw.replace(/from "\.\/([A-Za-z0-9_]+)\.js";/g, 'from "./$1.ts";')
       : raw;
+    if (noThree && NO_THREE_FORBIDDEN_RE.test(content)) {
+      throw new Error(`icf-sync: module ${file} retains forbidden three/toon dependency under --no-three`);
+    }
     const fullText = header + content;
     const dest = path.join(outDir, file);
     assertNotSymlink(dest);
@@ -172,10 +157,9 @@ function main() {
       const recordedHash = prevManifest[file];
       const existingHash = sha256(existingText);
       if (existingText !== fullText && (!recordedHash || existingHash !== recordedHash)) {
-        console.error(
+        throw new Error(
           `Refusing to overwrite locally modified ${dest}. Re-run with --force to replace.`
         );
-        process.exit(1);
       }
     }
     pendingWrites.push({ dest, fullText });
@@ -190,16 +174,37 @@ function main() {
     backups.set(staleToon, existingToon);
     const recordedToon = prevManifest["toon.ts"];
     if (!force && (!recordedToon || sha256(existingToon) !== recordedToon)) {
-      console.error(
+      throw new Error(
         `Refusing to remove locally modified ${staleToon} under --no-three. Re-run with --force to replace.`
       );
-      process.exit(1);
     }
     removeStaleToon = true;
   }
 
+  const createdDirs = [];
+  const ensureTrackedDir = (dirPath) => {
+    const missing = [];
+    let cur = dirPath;
+    while (!fs.existsSync(cur)) {
+      missing.push(cur);
+      const parent = path.dirname(cur);
+      if (parent === cur) break;
+      cur = parent;
+    }
+    if (missing.length > 0) {
+      fs.mkdirSync(dirPath, { recursive: true });
+      for (let i = missing.length - 1; i >= 0; i -= 1) {
+        createdDirs.push(missing[i]);
+      }
+    }
+  };
+
   backups.set(manifestPath, prevManifestRaw);
   try {
+    ensureTrackedDir(repoAbs);
+    const repoReal = fs.realpathSync(repoAbs);
+    ensureTrackedDir(outDir);
+    assertContainedRealPath(repoReal, outDir);
     for (const { dest, fullText } of pendingWrites) {
       assertNotSymlink(dest);
       writeNoFollowUtf8(dest, fullText);

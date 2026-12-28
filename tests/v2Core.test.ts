@@ -173,17 +173,19 @@ describe("@icf/game-core v0.2 extensions", () => {
     expect(distanceAttenuatedGain(5, 10, 0.2, Number.NaN)).toBeCloseTo(0.2 + 0.8 * Math.pow(0.5, 1.5), 5);
     expect(distanceAttenuatedGain(0, 10, 0.2, Number.POSITIVE_INFINITY)).toBe(1);
 
-    // Compile-time verification that real DOM AudioContext matches public StudioAudioEngine + playProceduralTone types
+    // Compile-time + runtime routing check: real DOM AudioContext matches public signatures AND getBusNode("action") receives procedural tones
     const _verifyDomAudioTypes = (nativeCtx: AudioContext) => {
       const engine = new StudioAudioEngine({ contextFactory: () => nativeCtx });
       playProceduralTone(nativeCtx, { freqHz: 440 });
-      playProceduralTone(engine.getContext(), { freqHz: 520 });
+      playProceduralTone(engine.getContext(), { freqHz: 520 }, engine.getBusNode("action") ?? undefined);
       return engine;
     };
     void _verifyDomAudioTypes;
 
+    const connectedTargets: unknown[] = [];
     let started = 0;
     let disconnected = 0;
+    const busDest = { connect: (d: unknown) => d, disconnect: () => {} };
     const fakeCtx: SynthAudioContextLike = {
       state: "running",
       currentTime: 2,
@@ -209,14 +211,18 @@ describe("@icf/game-core v0.2 extensions", () => {
       createGain(): SynthGainLike {
         return {
           gain: { setValueAtTime() {}, linearRampToValueAtTime() {}, exponentialRampToValueAtTime() {} },
-          connect: (d) => d,
+          connect(d: unknown) {
+            connectedTargets.push(d);
+            return d;
+          },
           disconnect: () => {
             disconnected += 1;
           },
         };
       },
     };
-    expect(playProceduralTone(fakeCtx, { freqHz: 440, endFreqHz: 520 })).toBe(true);
+    expect(playProceduralTone(fakeCtx, { freqHz: 440, endFreqHz: 520 }, busDest)).toBe(true);
+    expect(connectedTargets).toContain(busDest);
     expect(playProceduralTone(fakeCtx, { freqHz: 440, type: "custom" as never })).toBe(false);
     expect(playProceduralChime(fakeCtx, [330, 392, 494])).toBe(3);
     expect(started).toBe(4);
@@ -241,6 +247,14 @@ describe("@icf/game-core v0.2 extensions", () => {
     expect(new AdaptiveDprController({ devicePixelRatio: 0.75 }).getDpr()).toBeCloseTo(0.75, 5);
     expect(new AdaptiveDprController({ devicePixelRatio: 0.33 }).getDpr()).toBeCloseTo(0.33, 5);
     expect(new AdaptiveDprController({ devicePixelRatio: 1, minDpr: 1.5 }).getDpr()).toBe(1);
+
+    const fracCtrl = new AdaptiveDprController({ devicePixelRatio: 1.3333, trialIntervalMs: 0 });
+    expect(fracCtrl.getDpr()).toBeCloseTo(1.3333, 4);
+    for (let i = 0; i < 60; i++) fracCtrl.recordFrame(16.67);
+    expect(fracCtrl.isTrialActive()).toBe(false);
+    expect(fracCtrl.getDpr()).toBeCloseTo(1.3333, 4);
+    fracCtrl.reset();
+    expect(fracCtrl.getDpr()).toBeCloseTo(1.3333, 4);
 
     const trialCtrl = new AdaptiveDprController({ devicePixelRatio: 1.6, initialDpr: 1.5 });
     for (let i = 0; i < 320 && !trialCtrl.isTrialActive(); i++) trialCtrl.recordFrame(16.67);
@@ -471,6 +485,13 @@ describe("@icf/game-core v0.2 extensions", () => {
         execFileSync(process.execPath, [path.join(binDir, "icf-sync.mjs"), danglingProj], { stdio: "pipe" })
       ).toThrow();
       expect(fs.existsSync(path.join(outsideDir, "created-via-dangling.ts"))).toBe(false);
+
+      // Unknown flags on icf-sync must leave zero directories behind on a nonexistent target
+      const absentProj = path.join(tmpRoot, "never-created-sync");
+      expect(() =>
+        execFileSync(process.execPath, [path.join(binDir, "icf-sync.mjs"), absentProj, "--bad-flag"], { stdio: "pipe" })
+      ).toThrow();
+      expect(fs.existsSync(absentProj)).toBe(false);
 
       // Invalid numeric CLI flags, flag-swallowing options & missing leak directories MUST fail closed
       let minFontErr = "";

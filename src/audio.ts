@@ -146,6 +146,10 @@ export class StudioAudioEngine {
     return this.ctx;
   }
 
+  getBusNode(bus: AudioBus): GainNodeLike | null {
+    return this.buses.get(bus) ?? null;
+  }
+
   private ensureGraph(): AudioContextLike | null {
     if (this.ctx) return this.ctx;
     let ctx: AudioContextLike | null = null;
