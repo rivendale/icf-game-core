@@ -51,7 +51,7 @@ Runtime primitives live in [`src/controlsSpec.ts`](../src/controlsSpec.ts) (`FOR
   - **Hold (`>= 220 ms`)**: opens the Command Radial Wheel instead of firing a ping on press.
 
 ### Pattern B — Hold-for-Radial Wheel (`pickRadialSlice` + `getRadialSliceCenterAngle`)
-- Slice `0` is **centered** at **12 o'clock** (`-Math.PI / 2` in screen space), spanning `[-π/N, +π/N]` around `-π/2`, and increases **clockwise**.
+- Slice `0` is **centered** at **12 o'clock** (`-Math.PI / 2` in screen space), spanning `[-π/N, +π/N)` around `-π/2`, and increases **clockwise**.
 - Render slice icons at `getRadialSliceCenterAngle(i, N)` and highlight `pickRadialSlice(dx, dy, N, deadzonePx)`.
 - Moving back into `deadzonePx` returns `-1` (cancel selection on release instead of misfiring).
 - Confirm selection on button/touch release (`outcome.kind === "hold_release"`).

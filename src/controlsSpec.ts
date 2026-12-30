@@ -199,7 +199,7 @@ const RADIAL_BOUNDARY_EPS = 1e-12;
 
 /**
  * Pick a clockwise radial wheel slice `0..sliceCount-1` with slice `0` centered
- * at 12 o'clock (top = `-Y` in screen space, spanning `[-PI/N, +PI/N]` around
+ * at 12 o'clock (top = `-Y` in screen space, spanning `[-PI/N, +PI/N)` around
  * `-Math.PI / 2`), or `-1` inside deadzone / on invalid args.
  */
 export function pickRadialSlice(
@@ -424,7 +424,12 @@ export function createHintCounter(
       return memoryCount;
     }
     try {
-      const parsed = parseStrictNonNegativeInt(resolvedStorage.getItem(storageKey));
+      const raw = resolvedStorage.getItem(storageKey);
+      if (raw === null) {
+        memoryCount = 0;
+        return 0;
+      }
+      const parsed = parseStrictNonNegativeInt(raw);
       if (parsed === null) {
         return memoryCount;
       }

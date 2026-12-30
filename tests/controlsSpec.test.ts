@@ -273,6 +273,8 @@ describe("ICF Fortnite+ controlsSpec", () => {
     c2.reset();
     expect(c2.count()).toBe(0);
     expect(c2.shouldShow()).toBe(true);
+    expect(c1.count()).toBe(0);
+    expect(c1.recordUse()).toBe(1);
 
     // Strict persisted count parsing rejects partial/negative/decimal strings
     for (const bad of ["3junk", "-1", "1.5", "not-a-number", " 2"]) {
