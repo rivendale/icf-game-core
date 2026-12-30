@@ -18,7 +18,7 @@ Runtime primitives live in [`src/controlsSpec.ts`](../src/controlsSpec.ts) (`FOR
 | `aim` | Aim / Secondary | `RMB` | `LT` | ADS Button |
 | `jump` | Jump / Vault | `Space` | `A / Cross` | Jump Button |
 | `sprint` | Sprint | `Shift` | `L3` | Sprint Toggle / Outer Ring |
-| `crouch` | Crouch / Slide | `Ctrl / C` | `B / Circle / R3` | Crouch Button |
+| `crouch` | Crouch / Slide | `C` (`Ctrl` native-only) | `B / Circle / R3` | Crouch Button |
 | `reload` | Reload | `R` | `X / Square` | Reload Button |
 | `interact` | Interact / Use | `E` | `X / Square (Hold)` | Context Interact Button |
 | `hotbar` | Hotbar / Loadout | `1-5 / Wheel` | D-pad Left–Right (or LB cycle) | Hotbar Slot Tap |
@@ -65,6 +65,7 @@ Runtime primitives live in [`src/controlsSpec.ts`](../src/controlsSpec.ts) (`FOR
 
 ## 3. Godot & Three.js Implementation Checklist
 
+- **Avoid `Ctrl+W` Browser Tab Closure:** Use `C` (`KeyC`) as the canonical web crouch binding — never default to `ControlLeft` in browsers, because `Ctrl+W` closes the tab on Windows/Linux (even under pointer lock). Reserve `Ctrl` for native Godot builds or fullscreen Keyboard Lock.
 - **44 CSS px Touch Floor:** Every touch button (`FIRE`, `ADS`, `JUMP`, `PING`, etc.) must be `>= 44x44 CSS px` (`MIN_TOUCH_TARGET_PX`). Use `auditTouchTargets()` to verify control dimensions and intersections against protected HUD panels (note: `auditTouchTargets()` does not check control-to-control overlap).
 - **Cancel & Blur Safety:** Handle `ev.canceled` (Godot `InputEventScreenTouch.canceled`), `touchcancel`, `pointercancel`, `blur`, and `visibilitychange` by calling `tracker.cancel()`, `InputController.clear()`, and `VirtualStickController.reset()` so wheels and sticks never get stuck.
 - **Zero Mouse-Capture Juggle on Radial Wheel:** On desktop, do **not** call `document.exitPointerLock()` and `requestPointerLock()` when opening/closing the radial wheel (browsers throttle/deny re-lock and drop frames). Keep pointer lock active while the wheel is open, accumulate `movementX` / `movementY` into a clamped virtual `(dx, dy)` offset from wheel center, and pass `(dx, dy)` to `pickRadialSlice`.

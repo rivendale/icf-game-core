@@ -59,6 +59,8 @@ describe("ICF Fortnite+ controlsSpec", () => {
 
     expect(Object.isFrozen(FORTNITE_PLUS_ACTIONS)).toBe(true);
     expect(FORTNITE_PLUS_ACTIONS.hotbar.gamepad).not.toContain("RB");
+    expect(FORTNITE_PLUS_ACTIONS.crouch.codes).toEqual(["KeyC"]);
+    expect(FORTNITE_PLUS_ACTIONS.mapPing.codes).toBeUndefined();
     expect(FORTNITE_PLUS_ACTIONS.smartPing.desktop).toContain("MMB");
     expect(FORTNITE_PLUS_ACTIONS.smartPing.gamepad).toContain("RB");
     expect(FORTNITE_PLUS_ACTIONS.smartPing.touch).toContain("PING");
@@ -307,6 +309,28 @@ describe("ICF Fortnite+ controlsSpec", () => {
     cResetFail.reset();
     expect(cResetFail.count()).toBe(0);
     expect(cResetFail.shouldShow()).toBe(true);
+
+    // Infinity cap disables retirement in counter and returns all matching hints in filter
+    const cInf = createHintCounter("hint:inf", Infinity, memStorage);
+    cInf.recordUse();
+    expect(cInf.shouldShow()).toBe(true);
+    expect(filterContextHints([{ id: "a", label: "A", states: ["on_foot"] }, { id: "b", label: "B", states: ["on_foot"] }], "on_foot", Infinity).length).toBe(2);
+
+    // reset() still attempts removeItem after a quota-full setItem failure
+    let removed = false;
+    const quotaStorage: StorageLike = {
+      getItem: () => "9",
+      setItem: () => {
+        throw new Error("QuotaExceededError");
+      },
+      removeItem: () => {
+        removed = true;
+      },
+    };
+    const cQuota = createHintCounter("hint:quota", 3, quotaStorage);
+    cQuota.recordUse();
+    cQuota.reset();
+    expect(removed).toBe(true);
 
     // Omitted / null storage works in-memory without throwing
     const cNoStorage = createHintCounter("hint:none", 2, null);

@@ -103,10 +103,10 @@ export const FORTNITE_PLUS_ACTIONS: Readonly<Record<FortnitePlusActionId, Contro
       id: "crouch",
       category: "core",
       label: "Crouch / Slide",
-      desktop: "Ctrl / C",
+      desktop: "C (Ctrl native-only)",
       gamepad: "B / Circle / R3",
       touch: "Crouch Button",
-      codes: ["ControlLeft", "KeyC"],
+      codes: ["KeyC"],
     }),
     reload: freezeActionSpec({
       id: "reload",
@@ -188,7 +188,6 @@ export const FORTNITE_PLUS_ACTIONS: Readonly<Record<FortnitePlusActionId, Contro
       desktop: "M + Click",
       gamepad: "Map Cursor + A / Cross",
       touch: "Map Tap",
-      codes: ["KeyM"],
       gesture: "chord",
     }),
   });
@@ -415,7 +414,7 @@ export function createHintCounter(
   storage?: StorageLike | null
 ): HintCounter {
   const resolvedStorage = storage === undefined ? resolveDefaultStorage() : storage;
-  const cap = Number.isFinite(maxShows) ? Math.max(0, Math.floor(maxShows)) : 3;
+  const cap = Number.isNaN(maxShows) ? 3 : maxShows === Infinity ? Infinity : Math.max(0, Math.floor(maxShows));
   let storageWritable = resolvedStorage !== null;
   let memoryCount = 0;
 
@@ -464,7 +463,7 @@ export function createHintCounter(
 
   function reset(): void {
     memoryCount = 0;
-    if (resolvedStorage && storageWritable) {
+    if (resolvedStorage) {
       try {
         if (typeof resolvedStorage.removeItem === "function") {
           resolvedStorage.removeItem(storageKey);
@@ -510,10 +509,10 @@ export function filterContextHints<T extends ContextHint>(
   activeState: string,
   maxCount = 4
 ): T[] {
-  if (!Array.isArray(hints) || !Number.isFinite(maxCount) || maxCount <= 0) {
+  if (!Array.isArray(hints) || !(maxCount > 0)) {
     return [];
   }
-  const limit = Math.floor(maxCount);
+  const limit = maxCount === Infinity ? Infinity : Math.floor(maxCount);
   return hints
     .filter(
       (hint) =>
