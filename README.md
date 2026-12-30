@@ -13,6 +13,7 @@ Lean shared runtime primitives, mobile/audio/MP utilities, headless QA CLI, and 
 - `save.ts` — `createVersionedSaveStore` (schema migration + quota/private-mode safe `localStorage`), `updateBestRecord`.
 - `sfx.ts` — `playProceduralTone`, `playProceduralChime`, `distanceAttenuatedGain`, `isSoftwareRendererHint` (SwiftShader/llvmpipe guard).
 - `worldMp.ts` — `encodeWorldSnapshot`/`decodeWorldSnapshot` (15B header + 28B player frames), `normalizeRoomCode`/`generateRoomCode`, `parseJoinRoomFromSearch`, `buildWorldRelayWsUrl`, `computeReconnectDelayMs`.
+- `controlsSpec.ts` — `FORTNITE_PLUS_ACTIONS`, `pickRadialSlice`, `getRadialSliceCenterAngle`, `createTapHoldTracker`, `resolveSmartPing`, `createHintCounter`, `filterContextHints` (see [docs/CONTROLS-SPEC.md](docs/CONTROLS-SPEC.md)).
 
 ## CLI Tools (`bin/`)
 

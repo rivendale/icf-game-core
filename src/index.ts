@@ -111,3 +111,27 @@ export {
   type BinaryWorldSnapshot,
   type ReconnectBackoffOptions,
 } from "./worldMp.js";
+
+export {
+  FORTNITE_PLUS_ACTIONS,
+  createHintCounter,
+  createTapHoldTracker,
+  filterContextHints,
+  getRadialSliceCenterAngle,
+  pickRadialSlice,
+  resolveSmartPing,
+  type ContextHint,
+  type ControlActionSpec,
+  type ControlGestureKind,
+  type FortniteCommandActionId,
+  type FortniteCoreActionId,
+  type FortnitePlusActionId,
+  type GameplayControlState,
+  type HintCounter,
+  type SmartPingHit,
+  type SmartPingHitKind,
+  type SmartPingKind,
+  type TapHoldOutcome,
+  type TapHoldOutcomeKind,
+  type TapHoldTracker,
+} from "./controlsSpec.js";
