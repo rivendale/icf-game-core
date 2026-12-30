@@ -24,6 +24,7 @@ const ALL_CORE_FILES = [
   "save.ts",
   "sfx.ts",
   "worldMp.ts",
+  "controlsSpec.ts",
 ];
 
 function sha256(text) {
